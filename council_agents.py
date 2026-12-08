@@ -1,24 +1,28 @@
 """
-APEX-DNA v18.0 — المجلس الأعلى للخبراء الـ 12 (12-Expert Autonomous Consensus & Full-Lifecycle Learning)
+APEX-DNA v19.0 — المجلس الأعلى للخبراء الـ 16 (16-Expert Autonomous Consensus & Full-Lifecycle Learning)
 
-12 Specialized Bots analyze XAU/USD together in milliseconds, vote on EVERY decision,
-and individually LEARN from every trade outcome:
+16 Specialized Bots analyze XAU/USD together in milliseconds, vote on EVERY detail,
+and individually LEARN from every closed trade:
 
-[خبراء التحليل والاتجاه — 8 خبراء]
-  1. candle        🕯️ خبير الشموع والسلوك السعري (1m/5m Patterns & Sweeps)
-  2. news          📰 خبير الأخبار والأحداث الاقتصادية (USD Calendar & Volatility Shocks)
-  3. clock         ⏰ خبير دخول الساعة والجلسات (Hourly Open/Close + 24h Learned Matrix)
-  4. orderflow     🏦 خبير الأوامر المالية والسيولة (OB, FVG, VWAP, Volume Delta)
-  5. structure     📐 خبير الهيكلة والاتجاه (1m/5m/15m BOS/CHoCH Alignment)
-  6. momentum      📊 خبير الزخم والمؤشرات (Bollinger, Stochastic, RSI Divergence)
-  7. dxy_macro     💵 خبير الدولار والارتباط العكسي (Live DXY Inverse Gold Correlation)
-  8. sr_zones      🎯 خبير الدعوم والمقاومات والمستويات النفسية (Swing S/R & Round Numbers)
+[خبراء التحليل والاتجاه — 11 خبيراً]
+  1. candle         🕯️ خبير الشموع والسلوك السعري (1m/5m Patterns & Engulfing)
+  2. news           📰 خبير الأخبار الاقتصادية (USD Calendar & Volatility Shock Guard)
+  3. clock          ⏰ خبير دخول الساعة والجلسات (Hourly Open/Close + 24h Learned Matrix)
+  4. orderflow      🏦 خبير الأوامر المالية والسيولة (OB, FVG, VWAP, Volume Delta)
+  5. structure      📐 خبير الهيكلة والاتجاه (1m/5m/15m BOS/CHoCH Alignment)
+  6. momentum       📊 خبير الزخم والمؤشرات (Bollinger, Stochastic, RSI)
+  7. dxy_macro      💵 خبير الدولار (DXY) (Live Inverse Correlation with Gold)
+  8. sr_zones       🎯 خبير الدعوم والمقاومات (Swing S/R & Psychological $5 Levels)
+  9. divergence     🔀 خبير الدايفرجنس والانعكاس الخفي (RSI/Price Bullish & Bearish Divergence)
+ 10. volatility     🌊 خبير التقلب والانفجار السعري (Bollinger/Keltner Squeeze & ATR Expansion)
+ 11. liquidity_trap 🦈 خبير مصائد السيولة والستوب هانت (Equal Highs/Lows Sweeps & Fakeouts)
 
-[خبراء التنفيذ وإدارة الصفقة الحية — 4 خبراء]
-  9. reentry_bot   ⚡ خبير التعزيز الذكي (يصوّت على سعر التعزيز وهل نُعزّز أم نلغي التعزيز)
- 10. early_cut_bot ✂️ خبير قطع الخسارة المبكر (يصوّت للخروج المبكر عند انقلاب الاتجاه قبل SL)
- 11. profit_bot    💰 خبير جني وحجز الأرباح (يصوّت على مستويات TP1/TP2/TP3 ونسب الحجز الجزئي)
- 12. secure_bot    🛡️ خبير التأمين والتتبع المتحرك (يصوّت على SL وتأمين BE+ والستوب المتحرك)
+[خبراء التنفيذ وإدارة الصفقة الحية — 5 خبراء]
+ 12. reentry_bot    ⚡ خبير التعزيز الذكي (تصويت مسافة التعزيز وتفعيله أو إلغائه وقائياً)
+ 13. early_cut_bot  ✂️ خبير قطع الخسارة المبكر (الخروج المبكر عند انقلاب المجلس قبل SL)
+ 14. profit_bot     💰 خبير جني وحجز الأرباح (تحديد TP1/TP2/TP3 وحجز الأرباح الجزئي والمبكر)
+ 15. secure_bot     🛡️ خبير التأمين والتتبع المتحرك (تحديد SL وتأمين BE+ والستوب المتحرك)
+ 16. risk_lot_bot   ⚖️ خبير المخاطرة وإدارة الوقت (نسبة المخاطرة المقترحة وتعلّم زمن الإغلاق المثالي)
 """
 
 import json
@@ -34,23 +38,30 @@ import requests
 
 BG_TZ = timezone(timedelta(hours=3))
 
-DIRECTIONAL_AGENTS = ("candle", "news", "clock", "orderflow", "structure", "momentum", "dxy_macro", "sr_zones")
-EXECUTION_AGENTS = ("reentry_bot", "early_cut_bot", "profit_bot", "secure_bot")
+DIRECTIONAL_AGENTS = (
+    "candle", "news", "clock", "orderflow", "structure", "momentum",
+    "dxy_macro", "sr_zones", "divergence", "volatility", "liquidity_trap",
+)
+EXECUTION_AGENTS = ("reentry_bot", "early_cut_bot", "profit_bot", "secure_bot", "risk_lot_bot")
 ALL_AGENTS = DIRECTIONAL_AGENTS + EXECUTION_AGENTS
 
 AGENT_META = {
-    "candle": {"ar": "🕯️ خبير الشموع", "role": "تحليل الشموع والابتلاع والرفض"},
+    "candle": {"ar": "🕯️ خبير الشموع", "role": "الابتلاع والرفض السعري 1m/5m"},
     "news": {"ar": "📰 خبير الأخبار", "role": "الأخبار الاقتصادية وحماية الانزلاق"},
-    "clock": {"ar": "⏰ خبير دخول الساعة", "role": "افتتاح/إغلاق الساعة وجدول الساعات الذهبية"},
+    "clock": {"ar": "⏰ خبير دخول الساعة", "role": "افتتاح/إغلاق الساعة والساعات الذهبية"},
     "orderflow": {"ar": "🏦 خبير الأوامر المالية", "role": "كتل الأوامر OB وفجوات FVG والسيولة"},
-    "structure": {"ar": "📐 خبير الهيكلة والاتجاه", "role": "فريمات 1m/5m/15m وكسر الهيكل BOS"},
+    "structure": {"ar": "📐 خبير الهيكلة والاتجاه", "role": "توافق فريمات 1m/5m/15m وكسر الهيكل"},
     "momentum": {"ar": "📊 خبير الزخم والمؤشرات", "role": "البولنجر والاستوكاستك والـ RSI"},
-    "dxy_macro": {"ar": "💵 خبير الدولار (DXY)", "role": "مؤشر الدولار والارتباط العكسي مع الذهب"},
+    "dxy_macro": {"ar": "💵 خبير الدولار (DXY)", "role": "مؤشر الدولار والارتباط العكسي"},
     "sr_zones": {"ar": "🎯 خبير الدعوم والمقاومات", "role": "القمم والقيعان والمستويات النفسية"},
-    "reentry_bot": {"ar": "⚡ خبير التعزيز الذكي", "role": "قرار التعزيز ومسافته وإلغاء التعزيز الخاطئ"},
-    "early_cut_bot": {"ar": "✂️ خبير قطع الخسارة المبكر", "role": "الخروج المبكر عند انقلاب السوق قبل SL"},
-    "profit_bot": {"ar": "💰 خبير الأرباح والأهداف", "role": "تحديد TP1/TP2/TP3 وحجز الأرباح الجزئي"},
-    "secure_bot": {"ar": "🛡️ خبير التأمين والتتبع", "role": "تحديد SL والتأمين المبكر BE+ والتتبع المتحرك"},
+    "divergence": {"ar": "🔀 خبير الدايفرجنس", "role": "الانعكاس الخفي والاختلاف بين السعر والـ RSI"},
+    "volatility": {"ar": "🌊 خبير التقلب والانفجار", "role": "ضغط القنوات وتوسع الـ ATR"},
+    "liquidity_trap": {"ar": "🦈 خبير مصائد السيولة", "role": "كشف ضرب الستوبات والكسر الكاذب"},
+    "reentry_bot": {"ar": "⚡ خبير التعزيز الذكي", "role": "تحديد التعزيز وإلغائه عند الانقلاب"},
+    "early_cut_bot": {"ar": "✂️ خبير قطع الخسارة", "role": "الخروج المبكر قبل ضرب SL"},
+    "profit_bot": {"ar": "💰 خبير الأرباح والأهداف", "role": "تصويت TP1/2/3 وحجز الأرباح الجزئي"},
+    "secure_bot": {"ar": "🛡️ خبير التأمين والتتبع", "role": "تحديد SL والتأمين BE+ والتتبع المتحرك"},
+    "risk_lot_bot": {"ar": "⚖️ خبير المخاطرة والوقت", "role": "نسبة المخاطرة والمدة المثالية للصفقة"},
 }
 
 
@@ -61,6 +72,13 @@ def _ema(a: np.ndarray, span: int) -> np.ndarray:
     for i in range(1, len(a)):
         out[i] = al * a[i] + (1.0 - al) * out[i - 1]
     return out
+
+
+def _rsi_series(c: np.ndarray, period: int = 7) -> np.ndarray:
+    d = np.diff(c, prepend=c[0])
+    ag = _ema(np.where(d > 0, d, 0.0), period)
+    al = _ema(np.where(d < 0, -d, 0.0), period)
+    return 100.0 - (100.0 / (1.0 + ag / np.maximum(al, 1e-9)))
 
 
 def _atr(h: np.ndarray, l: np.ndarray, c: np.ndarray, period: int = 14) -> np.ndarray:
@@ -145,8 +163,6 @@ class EconomicNewsFeed:
 
 
 class DXYMacroFeed:
-    """Fetches live US Dollar Index (DXY) 5m trend with 90s cache (inverse correlation to XAU/USD)."""
-
     URL = "https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?interval=5m&range=1d"
 
     def __init__(self) -> None:
@@ -157,7 +173,6 @@ class DXYMacroFeed:
         self.session.headers.update({"User-Agent": "Mozilla/5.0 (Linux; Android 14)"})
 
     def get_dxy_signal(self) -> Tuple[float, float]:
-        """Returns (gold_bias_from_dxy [-1..+1], dxy_price)."""
         now = time.time()
         if (now - self.last_fetch) < 90:
             return self.cached_slope, self.cached_px
@@ -165,15 +180,13 @@ class DXYMacroFeed:
         try:
             r = self.session.get(self.URL, timeout=4)
             if r.status_code == 200:
-                res = ((r.json().get("chart") or {}).get("result") or [])
+                res = (r.json().get("chart") or {}).get("result") or []
                 if res:
                     closes = [float(x) for x in (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []) if x is not None]
                     if len(closes) >= 12:
                         arr = np.array(closes[-24:], dtype=np.float64)
-                        e_fast = _ema(arr, 4)[-1]
-                        e_slow = _ema(arr, 12)[-1]
+                        e_fast, e_slow = _ema(arr, 4)[-1], _ema(arr, 12)[-1]
                         pct = (e_fast - e_slow) / max(e_slow, 1.0) * 1000.0
-                        # Inverse correlation: DXY falling -> Gold bullish (+)
                         self.cached_slope = float(np.clip(-pct * 0.9, -0.95, 0.95))
                         self.cached_px = round(float(arr[-1]), 3)
         except Exception:
@@ -181,8 +194,8 @@ class DXYMacroFeed:
         return self.cached_slope, self.cached_px
 
 
-class SupremeCouncil12:
-    """12-Expert Autonomous Council that votes on Entry, Levels, Re-entry, Early Cut, Booking & Securing — and learns ALL of them."""
+class SupremeCouncil16:
+    """16-Expert Autonomous Council: Votes on Entry, Risk%, Levels, Re-entry, Early Cut, Booking, Securing & Hold Time — and learns ALL."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -193,32 +206,29 @@ class SupremeCouncil12:
         self.agent_stats: Dict[str, Dict[str, Any]] = {}
         self.hour_stats: Dict[int, Dict[str, Any]] = {}
 
-        # Learned Full-Lifecycle Parameters (ALL updated automatically after every trade!)
+        # Learned Full-Lifecycle Parameters (updated automatically after every trade!)
         self.policy: Dict[str, float] = {
-            # Secure & Trailing (secure_bot)
-            "sl_mult": 1.08,            # Learned SL multiplier
-            "early_be_r": 0.55,         # When to move SL to BE+
-            "be_lock_usd": 0.65,        # Guaranteed profit cushion above entry
-            "trail_dist_usd": 3.20,     # Trailing distance after TP1
-            # Profit Booking & Targets (profit_bot)
-            "tp1_rr": 0.95,             # Learned TP1 risk/reward
-            "tp2_rr": 1.65,             # Learned TP2 risk/reward
-            "tp3_rr": 2.45,             # Learned TP3 risk/reward
-            "tp1_book_pct": 0.50,       # % booked at TP1
-            "tp2_book_pct": 0.30,       # % booked at TP2
-            "early_book_r": 0.72,       # Dynamic profit book if council detects fading momentum
-            # Re-entry Specialist (reentry_bot)
-            "reentry_ratio": 0.48,      # Re-entry distance as fraction of SL
-            "reentry_min_agree": 0.55,  # Min council agreement to allow Re-entry fill
+            "sl_mult": 1.02,
+            "early_be_r": 0.52,
+            "be_lock_usd": 0.65,
+            "trail_dist_usd": 2.80,
+            "tp1_rr": 0.90,
+            "tp2_rr": 1.55,
+            "tp3_rr": 2.30,
+            "tp1_book_pct": 0.50,
+            "tp2_book_pct": 0.30,
+            "early_book_r": 0.68,
+            "reentry_ratio": 0.48,
+            "reentry_min_agree": 0.54,
             "reentry_wins": 0.0,
             "reentry_losses": 0.0,
             "reentry_blocked": 0.0,
-            # Early Loss Cut Specialist (early_cut_bot)
-            "early_cut_r": -0.45,       # Cut loss early when PnL <= this AND council flips hard
-            "early_cut_flip_pct": 0.72, # Required opposite council consensus to cut loss early
+            "early_cut_r": -0.45,
+            "early_cut_flip_pct": 0.70,
             "early_cuts_count": 0.0,
             "early_cuts_saved_r": 0.0,
-            # Counters
+            "base_risk_pct": 1.00,
+            "learned_hold_min": 24.0,
             "secure_saves": 0.0,
             "policy_updates": 0.0,
         }
@@ -230,14 +240,8 @@ class SupremeCouncil12:
 
     def _init_db(self) -> None:
         with self._c() as c:
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS agent_stats ("
-                "agent_id TEXT PRIMARY KEY, weight REAL, correct INTEGER, wrong INTEGER, total_r REAL)"
-            )
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS hour_stats ("
-                "hour_utc INTEGER PRIMARY KEY, trades INTEGER, wins INTEGER, losses INTEGER, total_r REAL)"
-            )
+            c.execute("CREATE TABLE IF NOT EXISTS agent_stats (agent_id TEXT PRIMARY KEY, weight REAL, correct INTEGER, wrong INTEGER, total_r REAL)")
+            c.execute("CREATE TABLE IF NOT EXISTS hour_stats (hour_utc INTEGER PRIMARY KEY, trades INTEGER, wins INTEGER, losses INTEGER, total_r REAL)")
             c.execute("CREATE TABLE IF NOT EXISTS securing_policy (k TEXT PRIMARY KEY, v REAL)")
 
     def _load_state(self) -> None:
@@ -263,18 +267,12 @@ class SupremeCouncil12:
     def _save_agent(self, aid: str) -> None:
         s = self.agent_stats[aid]
         with self._c() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO agent_stats VALUES (?,?,?,?,?)",
-                (aid, round(s["weight"], 4), s["correct"], s["wrong"], round(s["total_r"], 4)),
-            )
+            c.execute("INSERT OR REPLACE INTO agent_stats VALUES (?,?,?,?,?)", (aid, round(s["weight"], 4), s["correct"], s["wrong"], round(s["total_r"], 4)))
 
     def _save_hour(self, hr: int) -> None:
         s = self.hour_stats[hr]
         with self._c() as c:
-            c.execute(
-                "INSERT OR REPLACE INTO hour_stats VALUES (?,?,?,?,?)",
-                (hr, s["trades"], s["wins"], s["losses"], round(s["total_r"], 4)),
-            )
+            c.execute("INSERT OR REPLACE INTO hour_stats VALUES (?,?,?,?,?)", (hr, s["trades"], s["wins"], s["losses"], round(s["total_r"], 4)))
 
     def _save_policy(self) -> None:
         with self._c() as c:
@@ -282,7 +280,7 @@ class SupremeCouncil12:
                 c.execute("INSERT OR REPLACE INTO securing_policy VALUES (?,?)", (k, round(float(v), 4)))
 
     # ==================================================================
-    # THE 8 DIRECTIONAL ANALYST EXPERTS
+    # THE 11 DIRECTIONAL ANALYST EXPERTS
     # ==================================================================
     def _a_candle(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray]) -> Dict[str, Any]:
         o, h, l, c = m1["open"], m1["high"], m1["low"], m1["close"]
@@ -313,12 +311,6 @@ class SupremeCouncil12:
         elif c[-1] < o[-1] and c[-2] < o[-2] and c[-3] < o[-3]:
             score -= 0.30; reasons.append("3 شموع هابطة")
 
-        hi10, lo10 = float(np.max(h[-12:-1])), float(np.min(l[-12:-1]))
-        if l[-1] < lo10 and c[-1] > lo10:
-            score += 0.50; reasons.append("كسر قاع وهمي")
-        elif h[-1] > hi10 and c[-1] < hi10:
-            score -= 0.50; reasons.append("كسر قمة وهمية")
-
         if not reasons:
             score = float(np.tanh((body1 / rng1) * 1.1 + (body5 / max(h5[-1] - l5[-1], 0.1)) * 0.8)) * 0.45
             reasons.append("سلوك شموع صاعد" if score >= 0 else "سلوك شموع هابط")
@@ -333,9 +325,9 @@ class SupremeCouncil12:
 
         if imm is not None:
             return {"vote": 0.0, "reason": f"⚠️ خبر قوي ({imm['title']}) خلال {imm['in_min']} د", "veto": news_guard, "news_info": cal}
-        if spike >= 3.4:
+        if spike >= 3.5:
             ds = 1.0 if c[-1] > c[-2] else -1.0
-            return {"vote": ds * 0.25, "reason": f"⚡ قفزة خبرية ({spike:.1f}x)", "veto": news_guard and spike >= 4.2, "news_info": cal}
+            return {"vote": ds * 0.25, "reason": f"⚡ قفزة خبرية ({spike:.1f}x)", "veto": news_guard and spike >= 4.4, "news_info": cal}
         if rel is not None:
             v = float(np.clip((c[-1] - c[-6]) / max(med_atr * 3.0, 1.0), -0.85, 0.85))
             return {"vote": v, "reason": f"زخم بعد خبر {rel['title']}", "veto": False, "news_info": cal}
@@ -345,31 +337,22 @@ class SupremeCouncil12:
         now = datetime.now(timezone.utc)
         hr, mn = now.hour, now.minute
         c = m1["close"]
-        if 7 <= hr < 12:
-            sess, boost = "لندن", 1.15
-        elif 12 <= hr < 16:
-            sess, boost = "لندن-نيويورك", 1.25
-        elif 16 <= hr < 21:
-            sess, boost = "نيويورك", 1.05
-        else:
-            sess, boost = "آسيا", 0.88
+        if 7 <= hr < 12: sess, boost = "لندن", 1.15
+        elif 12 <= hr < 16: sess, boost = "لندن-نيويورك", 1.25
+        elif 16 <= hr < 21: sess, boost = "نيويورك", 1.05
+        else: sess, boost = "آسيا", 0.90
 
         rd = float(np.sign(c[-1] - c[-4])) if abs(c[-1] - c[-4]) > 0.1 else 0.0
-        if mn <= 8:
-            phase, vote = "دخول الساعة", rd * 0.55 * min(boost, 1.2)
-        elif mn >= 54:
-            phase, vote = "إغلاق الساعة", -rd * 0.22
-        else:
-            phase, vote = "منتصف الساعة", rd * 0.30 * boost
+        if mn <= 8: phase, vote = "دخول الساعة", rd * 0.55 * min(boost, 1.2)
+        elif mn >= 54: phase, vote = "إغلاق الساعة", -rd * 0.22
+        else: phase, vote = "منتصف الساعة", rd * 0.30 * boost
 
         hs = self.hour_stats.get(hr)
         hnote = ""
         if hs and hs["trades"] >= 3:
             wr = hs["wins"] / max(hs["trades"], 1)
-            if wr >= 0.60:
-                vote *= 1.25; hnote = f" | ساعة ذهبية ({wr*100:.0f}%)"
-            elif wr <= 0.33:
-                vote *= 0.45; hnote = f" | ساعة حذرة ({wr*100:.0f}%)"
+            if wr >= 0.60: vote *= 1.25; hnote = f" | ساعة ذهبية ({wr*100:.0f}%)"
+            elif wr <= 0.33: vote *= 0.45; hnote = f" | ساعة حذرة ({wr*100:.0f}%)"
         return {"vote": float(np.clip(vote, -1.0, 1.0)), "reason": f"{sess} — {phase}{hnote}", "hour_utc": hr}
 
     def _a_orderflow(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray]) -> Dict[str, Any]:
@@ -397,8 +380,7 @@ class SupremeCouncil12:
         clv = ((c[-5:] - l[-5:]) - (h[-5:] - c[-5:])) / np.maximum(h[-5:] - l[-5:], 0.05)
         vd = float(np.sum(clv * v[-5:]) / max(np.sum(v[-5:]), 1.0))
         score += float(np.clip(vd * 0.55, -0.45, 0.45))
-        if abs(vd) >= 0.30:
-            reasons.append("تدفق سيولة شرائي" if vd > 0 else "تدفق سيولة بيعي")
+        if abs(vd) >= 0.30: reasons.append("تدفق سيولة شرائي" if vd > 0 else "تدفق سيولة بيعي")
         if not reasons:
             score += 0.22 if px >= vwap else -0.22
             reasons.append("فوق الـ VWAP" if px >= vwap else "تحت الـ VWAP")
@@ -411,14 +393,10 @@ class SupremeCouncil12:
         e5 = 1.0 if _ema(c5, 8)[-1] > _ema(c5, 21)[-1] else -1.0
         e15 = 1.0 if _ema(c15, 5)[-1] > _ema(c15, 13)[-1] else -1.0
         score, reasons = 0.25 * e1 + 0.40 * e5 + 0.35 * e15, []
-        if c5[-1] > float(np.max(h5[-15:-3])):
-            score += 0.35; reasons.append("كسر هيكل صاعد BOS")
-        elif c5[-1] < float(np.min(l5[-15:-3])):
-            score -= 0.35; reasons.append("كسر هيكل هابط BOS")
-        if e1 == e5 == e15:
-            reasons.append("توافق 1m+5m+15m " + ("صاعد" if e5 > 0 else "هابط"))
-        elif not reasons:
-            reasons.append("هيكل صاعد" if score >= 0 else "هيكل هابط")
+        if c5[-1] > float(np.max(h5[-15:-3])): score += 0.35; reasons.append("كسر هيكل صاعد BOS")
+        elif c5[-1] < float(np.min(l5[-15:-3])): score -= 0.35; reasons.append("كسر هيكل هابط BOS")
+        if e1 == e5 == e15: reasons.append("توافق 1m+5m+15m " + ("صاعد" if e5 > 0 else "هابط"))
+        elif not reasons: reasons.append("هيكل صاعد" if score >= 0 else "هيكل هابط")
         return {"vote": float(np.clip(score, -1.0, 1.0)), "reason": " + ".join(reasons[:2])}
 
     def _a_momentum(self, m1: Dict[str, np.ndarray]) -> Dict[str, Any]:
@@ -427,10 +405,8 @@ class SupremeCouncil12:
         score, reasons = 0.0, []
         w20 = c[-20:]
         mid, std = float(np.mean(w20)), float(max(np.std(w20), 0.15))
-        if px <= mid - 2.0 * std:
-            score += 0.45; reasons.append("حد بولنجر سفلي")
-        elif px >= mid + 2.0 * std:
-            score -= 0.45; reasons.append("حد بولنجر علوي")
+        if px <= mid - 2.0 * std: score += 0.45; reasons.append("حد بولنجر سفلي")
+        elif px >= mid + 2.0 * std: score -= 0.45; reasons.append("حد بولنجر علوي")
 
         ks = []
         for idx in range(-4, 0):
@@ -438,78 +414,118 @@ class SupremeCouncil12:
             ll = float(np.min(l[idx - 13 : idx + 1] if idx < -1 else l[-14:]))
             ks.append(100.0 * (float(c[idx]) - ll) / max(hh - ll, 0.1))
         kn, kp, dn = ks[-1], ks[-2], float(np.mean(ks[-3:]))
-        if kn < 28 and kn > kp and kn >= dn:
-            score += 0.50; reasons.append("تقاطع استوكاستك صاعد")
-        elif kn > 72 and kn < kp and kn <= dn:
-            score -= 0.50; reasons.append("تقاطع استوكاستك هابط")
-        else:
-            score += 0.25 if kn > dn else -0.25
+        if kn < 28 and kn > kp and kn >= dn: score += 0.50; reasons.append("تقاطع استوكاستك صاعد")
+        elif kn > 72 and kn < kp and kn <= dn: score -= 0.50; reasons.append("تقاطع استوكاستك هابط")
+        else: score += 0.25 if kn > dn else -0.25
 
-        diff = np.diff(c[-25:], prepend=c[-25])
-        ag, al = _ema(np.where(diff > 0, diff, 0.0), 7)[-1], _ema(np.where(diff < 0, -diff, 0.0), 7)[-1]
-        rsi = 100.0 - 100.0 / (1.0 + ag / max(al, 1e-9))
-        if rsi < 30:
-            score += 0.25; reasons.append(f"تشبع بيعي RSI {rsi:.0f}")
-        elif rsi > 70:
-            score -= 0.25; reasons.append(f"تشبع شرائي RSI {rsi:.0f}")
-        if not reasons:
-            reasons.append(f"زخم {'شرائي' if score >= 0 else 'بيعي'} (Stoch {kn:.0f})")
+        rsi = float(_rsi_series(c[-25:], 7)[-1])
+        if rsi < 30: score += 0.25; reasons.append(f"تشبع بيعي RSI {rsi:.0f}")
+        elif rsi > 70: score -= 0.25; reasons.append(f"تشبع شرائي RSI {rsi:.0f}")
+        if not reasons: reasons.append(f"زخم {'شرائي' if score >= 0 else 'بيعي'} (Stoch {kn:.0f})")
         return {"vote": float(np.clip(score, -1.0, 1.0)), "reason": " + ".join(reasons[:2])}
 
     def _a_dxy_macro(self) -> Dict[str, Any]:
         bias, dxy_px = self.dxy_feed.get_dxy_signal()
         if dxy_px <= 0:
             return {"vote": 0.0, "reason": "مؤشر الدولار محايد"}
-        if bias > 0.15:
-            r = f"هبوط الدولار ({dxy_px}) يدعم شراء الذهب"
-        elif bias < -0.15:
-            r = f"صعود الدولار ({dxy_px}) يدعم بيع الذهب"
-        else:
-            r = f"الدولار مستقر ({dxy_px})"
+        r = f"هبوط الدولار ({dxy_px}) يدعم الشراء" if bias > 0.15 else (f"صعود الدولار ({dxy_px}) يدعم البيع" if bias < -0.15 else f"الدولار مستقر ({dxy_px})")
         return {"vote": round(bias, 3), "reason": r, "dxy_px": dxy_px}
 
     def _a_sr_zones(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray]) -> Dict[str, Any]:
-        h5, l5, c5 = m5["high"], m5["low"], m5["close"]
+        h5, l5 = m5["high"], m5["low"]
         px = float(m1["close"][-1])
         win = min(40, len(h5))
-        res_lvl = float(np.max(h5[-win:]))
-        sup_lvl = float(np.min(l5[-win:]))
-        # Nearest psychological $5 level (e.g. 3770, 3775, 3780)
+        res_lvl, sup_lvl = float(np.max(h5[-win:])), float(np.min(l5[-win:]))
         psych_below = float(np.floor(px / 5.0) * 5.0)
         psych_above = psych_below + 5.0
-
-        dist_sup = px - sup_lvl
-        dist_res = res_lvl - px
         score, reasons = 0.0, []
-
-        if dist_sup <= 2.2:
-            score += 0.55; reasons.append(f"ارتداد من دعم قوي ({sup_lvl:.1f})")
-        elif dist_res <= 2.2:
-            score -= 0.55; reasons.append(f"مقاومة قوية ({res_lvl:.1f})")
-
-        if abs(px - psych_below) <= 0.9:
-            score += 0.30; reasons.append(f"مستوى نفسي {psych_below:.0f}")
-        elif abs(psych_above - px) <= 0.9:
-            score -= 0.30; reasons.append(f"مستوى نفسي {psych_above:.0f}")
-
+        if px - sup_lvl <= 2.2: score += 0.55; reasons.append(f"ارتداد دعم ({sup_lvl:.1f})")
+        elif res_lvl - px <= 2.2: score -= 0.55; reasons.append(f"مقاومة ({res_lvl:.1f})")
+        if abs(px - psych_below) <= 0.9: score += 0.30; reasons.append(f"نفسي {psych_below:.0f}")
+        elif abs(psych_above - px) <= 0.9: score -= 0.30; reasons.append(f"نفسي {psych_above:.0f}")
         if not reasons:
-            mid = 0.5 * (res_lvl + sup_lvl)
-            score = 0.25 if px < mid else -0.25
-            reasons.append(f"نطاق دعم {sup_lvl:.1f} / مقاومة {res_lvl:.1f}")
+            score = 0.25 if px < 0.5 * (res_lvl + sup_lvl) else -0.25
+            reasons.append(f"دعم {sup_lvl:.1f} / مقاومة {res_lvl:.1f}")
+        return {"vote": float(np.clip(score, -1.0, 1.0)), "reason": " + ".join(reasons[:2]), "support": round(sup_lvl, 2), "resistance": round(res_lvl, 2)}
 
-        return {
-            "vote": float(np.clip(score, -1.0, 1.0)),
-            "reason": " + ".join(reasons[:2]),
-            "support": round(sup_lvl, 2),
-            "resistance": round(res_lvl, 2),
-        }
+    def _a_divergence(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray]) -> Dict[str, Any]:
+        """Expert 9: Detects Regular & Hidden RSI/Price Divergence on 1m & 5m."""
+        c1 = m1["close"]
+        if len(c1) < 25:
+            return {"vote": 0.0, "reason": "بيانات غير كافية"}
+        r1 = _rsi_series(c1[-30:], 7)
+        p_early_lo, p_late_lo = float(np.min(c1[-20:-8])), float(np.min(c1[-8:]))
+        r_early_lo, r_late_lo = float(np.min(r1[-20:-8])), float(np.min(r1[-8:]))
+        p_early_hi, p_late_hi = float(np.max(c1[-20:-8])), float(np.max(c1[-8:]))
+        r_early_hi, r_late_hi = float(np.max(r1[-20:-8])), float(np.max(r1[-8:]))
+
+        score, reason = 0.0, "لا يوجد دايفرجنس واضح"
+        if p_late_lo < p_early_lo and r_late_lo > r_early_lo + 4.0:
+            score, reason = 0.70, "دايفرجنس شرائي إيجابي (RSI)"
+        elif p_late_hi > p_early_hi and r_late_hi < r_early_hi - 4.0:
+            score, reason = -0.70, "دايفرجنس بيعي سلبي (RSI)"
+        elif p_late_lo > p_early_lo and r_late_lo < r_early_lo - 4.0:
+            score, reason = 0.45, "دايفرجنس خفي استمراري صاعد"
+        elif p_late_hi < p_early_hi and r_late_hi > r_early_hi + 4.0:
+            score, reason = -0.45, "دايفرجنس خفي استمراري هابط"
+        else:
+            slope = (r1[-1] - r1[-5]) / 30.0
+            score = float(np.clip(slope, -0.35, 0.35))
+            reason = "انحراف زخم صاعد" if score >= 0 else "انحراف زخم هابط"
+        return {"vote": float(np.clip(score, -1.0, 1.0)), "reason": reason}
+
+    def _a_volatility(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray]) -> Dict[str, Any]:
+        """Expert 10: Detects Bollinger/Keltner Squeeze & Directional Volatility Expansion."""
+        h, l, c = m1["high"], m1["low"], m1["close"]
+        atr1 = _atr(h, l, c, 14)
+        cur_atr = float(max(atr1[-1], 0.30))
+        med_atr = float(max(np.median(atr1[-30:]), 0.30))
+        exp_ratio = cur_atr / med_atr
+
+        w20 = c[-20:]
+        bb_std = float(np.std(w20))
+        in_squeeze = (2.0 * bb_std) < (1.35 * cur_atr)
+        dir_move = float(c[-1] - c[-4]) / max(cur_atr, 0.35)
+
+        if in_squeeze and abs(dir_move) >= 0.45:
+            vote = float(np.clip(dir_move * 0.65, -0.85, 0.85))
+            reason = f"انفجار من ضغط سعري ({'صاعد' if vote > 0 else 'هابط'})"
+        elif exp_ratio >= 1.25:
+            vote = float(np.clip(dir_move * 0.55, -0.80, 0.80))
+            reason = f"توسع تقلب نشط ({exp_ratio:.1f}x ATR)"
+        else:
+            vote = float(np.clip(dir_move * 0.25, -0.40, 0.40))
+            reason = "تقلب طبيعي مستقر"
+        return {"vote": vote, "reason": reason, "exp_ratio": round(exp_ratio, 2)}
+
+    def _a_liquidity_trap(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray]) -> Dict[str, Any]:
+        """Expert 11: Detects Stop-Hunts, Equal Highs/Lows Sweeps & Fakeouts."""
+        o, h, l, c = m1["open"], m1["high"], m1["low"], m1["close"]
+        prev_hi = float(np.max(h[-18:-2]))
+        prev_lo = float(np.min(l[-18:-2]))
+        recent_hi = float(np.max(h[-2:]))
+        recent_lo = float(np.min(l[-2:]))
+
+        score, reason = 0.0, "لا توجد مصيدة سيولة حالياً"
+        if recent_lo < prev_lo - 0.15 and c[-1] > prev_lo + 0.10:
+            score, reason = 0.78, "🦈 سحب سيولة القيعان (Stop Hunt شرائي)"
+        elif recent_hi > prev_hi + 0.15 and c[-1] < prev_hi - 0.10:
+            score, reason = -0.78, "🦈 سحب سيولة القمم (Stop Hunt بيعي)"
+        else:
+            # Check wick rejection on 5m
+            rng5 = max(m5["high"][-1] - m5["low"][-1], 0.1)
+            lo_w5 = min(m5["open"][-1], m5["close"][-1]) - m5["low"][-1]
+            up_w5 = m5["high"][-1] - max(m5["open"][-1], m5["close"][-1])
+            if lo_w5 / rng5 >= 0.48:
+                score, reason = 0.45, "امتصاص سيولة سفلي (5m)"
+            elif up_w5 / rng5 >= 0.48:
+                score, reason = -0.45, "امتصاص سيولة علوي (5m)"
+        return {"vote": float(np.clip(score, -1.0, 1.0)), "reason": reason}
 
     # ==================================================================
-    # FULL 12-EXPERT DELIBERATION + CONSENSUS LEVEL VOTING
+    # FULL 16-EXPERT DELIBERATION + RISK RECOMMENDATION
     # ==================================================================
-    def deliberate(
-        self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray], news_guard: bool = True
-    ) -> Dict[str, Any]:
+    def deliberate(self, m1: Dict[str, np.ndarray], m5: Dict[str, np.ndarray], news_guard: bool = True) -> Dict[str, Any]:
         t0 = time.perf_counter()
         reports = {
             "candle": self._a_candle(m1, m5),
@@ -520,26 +536,39 @@ class SupremeCouncil12:
             "momentum": self._a_momentum(m1),
             "dxy_macro": self._a_dxy_macro(),
             "sr_zones": self._a_sr_zones(m1, m5),
+            "divergence": self._a_divergence(m1, m5),
+            "volatility": self._a_volatility(m1, m5),
+            "liquidity_trap": self._a_liquidity_trap(m1, m5),
         }
 
-        # Execution experts add their live readiness assessments
+        w_buy, w_sell, buy_n, sell_n = 0.0, 0.0, 0, 0
+        for aid in DIRECTIONAL_AGENTS:
+            v = float(reports[aid]["vote"])
+            w = float(self.weights.get(aid, 1.0))
+            if v >= 0.08:
+                w_buy += w * abs(v); buy_n += 1
+            elif v <= -0.08:
+                w_sell += w * abs(v); sell_n += 1
+
+        tot_w = w_buy + w_sell
+        active_n = buy_n + sell_n
+        if tot_w < 1e-6 or active_n == 0:
+            side, score, agree_pct, agree_n = None, 0.0, 0.0, 0
+        elif w_buy >= w_sell:
+            side = "BUY"; agree_pct = round(100.0 * w_buy / tot_w, 1); score = round((w_buy - w_sell) / tot_w, 4); agree_n = buy_n
+        else:
+            side = "SELL"; agree_pct = round(100.0 * w_sell / tot_w, 1); score = round(-(w_sell - w_buy) / tot_w, 4); agree_n = sell_n
+
+        # Risk & Time Expert computes adaptive risk % based on consensus strength & volatility
         p = self.policy
-        reports["reentry_bot"] = {
-            "vote": 0.0,
-            "reason": f"تعزيز عند {int(p['reentry_ratio']*100)}% SL (شرط توافق ≥{int(p['reentry_min_agree']*100)}%)",
-        }
-        reports["early_cut_bot"] = {
-            "vote": 0.0,
-            "reason": f"قطع خسارة مبكر عند {p['early_cut_r']:.2f}R إذا انقلب {int(p['early_cut_flip_pct']*100)}% من المجلس",
-        }
-        reports["profit_bot"] = {
-            "vote": 0.0,
-            "reason": f"أهداف {p['tp1_rr']:.2f}/{p['tp2_rr']:.2f}/{p['tp3_rr']:.2f}R | حجز {int(p['tp1_book_pct']*100)}% TP1",
-        }
-        reports["secure_bot"] = {
-            "vote": 0.0,
-            "reason": f"تأمين BE+ عند +{p['early_be_r']:.2f}R (+${p['be_lock_usd']:.2f}) | تتبع ${p['trail_dist_usd']:.2f}",
-        }
+        exp_r = float(reports["volatility"].get("exp_ratio", 1.0))
+        risk_pct = round(float(np.clip(p["base_risk_pct"] * (0.75 + 0.55 * (agree_pct / 100.0)) / max(exp_r, 0.9), 0.5, 2.0)), 2)
+
+        reports["reentry_bot"] = {"vote": 0.0, "reason": f"تعزيز عند {int(p['reentry_ratio']*100)}% SL (شرط ≥{int(p['reentry_min_agree']*100)}%)"}
+        reports["early_cut_bot"] = {"vote": 0.0, "reason": f"قطع مبكر عند {p['early_cut_r']:.2f}R (انقلاب ≥{int(p['early_cut_flip_pct']*100)}%)"}
+        reports["profit_bot"] = {"vote": 0.0, "reason": f"أهداف {p['tp1_rr']:.2f}/{p['tp2_rr']:.2f}/{p['tp3_rr']:.2f}R | حجز {int(p['tp1_book_pct']*100)}%"}
+        reports["secure_bot"] = {"vote": 0.0, "reason": f"تأمين BE+ عند +{p['early_be_r']:.2f}R (+${p['be_lock_usd']:.2f}) | تتبع ${p['trail_dist_usd']:.2f}"}
+        reports["risk_lot_bot"] = {"vote": 0.0, "reason": f"مخاطرة مقترحة {risk_pct}% | أقصى مدة {int(p['learned_hold_min'])} د"}
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
@@ -548,36 +577,9 @@ class SupremeCouncil12:
                 "veto": True, "veto_reason": reports["news"]["reason"],
                 "side": None, "score": 0.0, "agree_pct": 0.0, "agree_count": 0, "active_voters": 0,
                 "reports": reports, "summary_lines": [f"{AGENT_META['news']['ar']}: {reports['news']['reason']}"],
-                "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"], "elapsed_ms": elapsed_ms,
+                "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"], "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
             }
 
-        w_buy, w_sell, buy_n, sell_n = 0.0, 0.0, 0, 0
-        for aid in DIRECTIONAL_AGENTS:
-            v = float(reports[aid]["vote"])
-            w = float(self.weights.get(aid, 1.0))
-            if v >= 0.08:
-                w_buy += w * abs(v)
-                buy_n += 1
-            elif v <= -0.08:
-                w_sell += w * abs(v)
-                sell_n += 1
-
-        tot_w = w_buy + w_sell
-        active_n = buy_n + sell_n
-        if tot_w < 1e-6 or active_n == 0:
-            side, score, agree_pct, agree_n = None, 0.0, 0.0, 0
-        elif w_buy >= w_sell:
-            side = "BUY"
-            agree_pct = round(100.0 * w_buy / tot_w, 1)
-            score = round((w_buy - w_sell) / tot_w, 4)
-            agree_n = buy_n
-        else:
-            side = "SELL"
-            agree_pct = round(100.0 * w_sell / tot_w, 1)
-            score = round(-(w_sell - w_buy) / tot_w, 4)
-            agree_n = sell_n
-
-        # Concise summary of top agreeing experts for Telegram card
         summary_lines = []
         for aid in DIRECTIONAL_AGENTS:
             rep = reports[aid]
@@ -586,64 +588,43 @@ class SupremeCouncil12:
             summary_lines.append(f"{ic} {AGENT_META[aid]['ar']}: {rep['reason']}")
 
         return {
-            "veto": False,
-            "veto_reason": "",
-            "side": side,
-            "score": score,
-            "agree_pct": agree_pct,
-            "agree_count": agree_n,
-            "active_voters": active_n,
-            "reports": reports,
-            "summary_lines": summary_lines,
-            "policy": dict(self.policy),
-            "hour_utc": reports["clock"]["hour_utc"],
-            "sr_zones": reports["sr_zones"],
-            "elapsed_ms": elapsed_ms,
+            "veto": False, "veto_reason": "", "side": side, "score": score,
+            "agree_pct": agree_pct, "agree_count": agree_n, "active_voters": active_n,
+            "reports": reports, "summary_lines": summary_lines,
+            "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"],
+            "sr_zones": reports["sr_zones"], "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
         }
 
-    # ==================================================================
-    # CONSENSUS LEVEL VOTING (تصويت الخبراء على SL / Re-entry / TP1-3)
-    # ==================================================================
     def vote_trade_levels(
         self, side: str, px: float, eff_atr: float, genome_sl: float, genome_tp: Tuple[float, float, float], council: Dict[str, Any]
     ) -> Dict[str, float]:
-        """Multiple experts propose SL, Re-entry, TP1, TP2, TP3 and reach a weighted consensus."""
         p = self.policy
         sr = council.get("sr_zones") or {}
-        min_sl = float(os.getenv("MIN_SL_USD", "5.0"))
-        max_sl = float(os.getenv("MAX_SL_USD", "10.0"))
+        min_sl = float(os.getenv("MIN_SL_USD", "4.5"))
+        max_sl = float(os.getenv("MAX_SL_USD", "8.2"))
         sgn = 1.0 if side == "BUY" else -1.0
 
-        # Proposal A (Secure Bot — learned SL mult)
         sl_a = eff_atr * p["sl_mult"]
-        # Proposal B (Evolutionary Brain Genome)
         sl_b = eff_atr * genome_sl
-        # Proposal C (S/R Zones — place SL safely behind swing support/resistance)
         if side == "BUY" and sr.get("support"):
-            sl_c = max(min_sl, min((px - float(sr["support"])) + 1.6, max_sl))
+            sl_c = max(min_sl, min((px - float(sr["support"])) + 1.4, max_sl))
         elif side == "SELL" and sr.get("resistance"):
-            sl_c = max(min_sl, min((float(sr["resistance"]) - px) + 1.6, max_sl))
+            sl_c = max(min_sl, min((float(sr["resistance"]) - px) + 1.4, max_sl))
         else:
             sl_c = sl_a
 
-        w_sec = self.weights.get("secure_bot", 1.0)
-        w_sr = self.weights.get("sr_zones", 1.0)
-        w_str = self.weights.get("structure", 1.0)
-        sld = (w_sec * sl_a + w_str * sl_b + w_sr * sl_c) / max(w_sec + w_str + w_sr, 1e-6)
-        sld = float(np.clip(sld, min_sl, max_sl))
+        w_sec, w_sr, w_str = self.weights.get("secure_bot", 1.0), self.weights.get("sr_zones", 1.0), self.weights.get("structure", 1.0)
+        sld = float(np.clip((w_sec * sl_a + w_str * sl_b + w_sr * sl_c) / max(w_sec + w_str + w_sr, 1e-6), min_sl, max_sl))
+        red = float(np.clip(sld * p["reentry_ratio"], 2.0, sld * 0.60))
 
-        # Re-entry distance voted by reentry_bot + orderflow
-        red = float(np.clip(sld * p["reentry_ratio"], 2.2, sld * 0.62))
-
-        # Targets voted by profit_bot + evolutionary genome + S/R resistance/support
         w_pr = self.weights.get("profit_bot", 1.0)
-        tp1_rr = (w_pr * p["tp1_rr"] + w_str * max(genome_tp[0], 0.85)) / max(w_pr + w_str, 1e-6)
-        tp2_rr = (w_pr * p["tp2_rr"] + w_str * max(genome_tp[1], 1.45)) / max(w_pr + w_str, 1e-6)
-        tp3_rr = (w_pr * p["tp3_rr"] + w_str * max(genome_tp[2], 2.15)) / max(w_pr + w_str, 1e-6)
+        tp1_rr = (w_pr * p["tp1_rr"] + w_str * max(genome_tp[0], 0.80)) / max(w_pr + w_str, 1e-6)
+        tp2_rr = (w_pr * p["tp2_rr"] + w_str * max(genome_tp[1], 1.40)) / max(w_pr + w_str, 1e-6)
+        tp3_rr = (w_pr * p["tp3_rr"] + w_str * max(genome_tp[2], 2.05)) / max(w_pr + w_str, 1e-6)
 
-        tp1_d = max(sld * tp1_rr, 4.5)
-        tp2_d = max(sld * tp2_rr, tp1_d + 3.2)
-        tp3_d = max(sld * tp3_rr, tp2_d + 4.2)
+        tp1_d = max(sld * tp1_rr, 4.0)
+        tp2_d = max(sld * tp2_rr, tp1_d + 3.0)
+        tp3_d = max(sld * tp3_rr, tp2_d + 3.8)
 
         return {
             "entry": round(px, 2),
@@ -654,19 +635,7 @@ class SupremeCouncil12:
             "tp3": round(px + sgn * tp3_d, 2),
         }
 
-    # ==================================================================
-    # REAL-TIME IN-TRADE COUNCIL VOTING (إدارة الصفقة المفتوحة بالتصويت)
-    # ==================================================================
-    def evaluate_live_management(
-        self, trade: Dict[str, Any], cur_price: float, council: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """
-        Every scan while a trade is open, the 12 experts vote on:
-          - allow_reentry: Should we fill Re-entry or block it because trend broke?
-          - early_cut: Should we cut a losing trade EARLY before hitting full SL?
-          - dynamic_book: Should we book partial profits early because momentum flipped?
-          - dynamic_secure: Should we move SL to BE+ right now?
-        """
+    def evaluate_live_management(self, trade: Dict[str, Any], cur_price: float, council: Dict[str, Any]) -> Dict[str, Any]:
         p = self.policy
         ib = trade["side"] == "BUY"
         rk = max(float(trade["risk"]), 1.0)
@@ -674,73 +643,47 @@ class SupremeCouncil12:
 
         c_side = council.get("side")
         c_pct = float(council.get("agree_pct", 0.0)) / 100.0
-        same_dir = (c_side == trade["side"])
         opp_dir = (c_side is not None and c_side != trade["side"])
 
-        # 1) Smart Re-entry Vote (خبير التعزيز + المجلس)
         allow_reentry = True
         reentry_reason = "توافق المجلس على التعزيز"
-        if opp_dir and c_pct >= (1.0 - p["reentry_min_agree"] + 0.25):
-            # Council strongly flipped against us -> VETO the re-entry so we don't double down into a crash!
+        if opp_dir and c_pct >= (1.0 - p["reentry_min_agree"] + 0.24):
             allow_reentry = False
             reentry_reason = f"إلغاء التعزيز (انقلاب {int(c_pct*100)}% من الخبراء عكس الصفقة)"
 
-        # 2) Early Loss Cut Vote (خبير قطع الخسارة المبكر)
         early_cut = False
         cut_reason = ""
         if (not trade.get("tp1_hit")) and cur_r <= p["early_cut_r"] and opp_dir and c_pct >= p["early_cut_flip_pct"]:
             early_cut = True
-            cut_reason = f"انقلاب {int(c_pct*100)}% من المجلس عكس الصفقة عند {cur_r:+.2f}R — قطع مبكر قبل الستوب"
+            cut_reason = f"انقلاب {int(c_pct*100)}% من الخبراء الـ 16 عند {cur_r:+.2f}R — قطع خسارة مبكر"
 
-        # 3) Dynamic Early Profit Booking Vote (خبير حجز الأرباح)
         dynamic_book = False
         book_reason = ""
-        if (not trade.get("tp1_hit")) and cur_r >= p["early_book_r"] and opp_dir and c_pct >= 0.68:
+        if (not trade.get("tp1_hit")) and cur_r >= p["early_book_r"] and opp_dir and c_pct >= 0.66:
             dynamic_book = True
             book_reason = f"رصد ضعف زخم ({int(c_pct*100)}% انعكاس) عند +{cur_r:.2f}R — حجز أرباح مبكر"
 
-        # 4) Dynamic Secure Vote (خبير التأمين)
-        dynamic_secure = False
-        if (not trade.get("secured_be")) and cur_r >= p["early_be_r"]:
-            dynamic_secure = True
+        dynamic_secure = (not trade.get("secured_be")) and cur_r >= p["early_be_r"]
 
         return {
-            "cur_r": round(cur_r, 3),
-            "allow_reentry": allow_reentry,
-            "reentry_reason": reentry_reason,
-            "early_cut": early_cut,
-            "cut_reason": cut_reason,
-            "dynamic_book": dynamic_book,
-            "book_reason": book_reason,
-            "dynamic_secure": dynamic_secure,
+            "cur_r": round(cur_r, 3), "allow_reentry": allow_reentry, "reentry_reason": reentry_reason,
+            "early_cut": early_cut, "cut_reason": cut_reason,
+            "dynamic_book": dynamic_book, "book_reason": book_reason, "dynamic_secure": dynamic_secure,
         }
 
-    # ==================================================================
-    # FULL 12-EXPERT POST-TRADE LEARNING (تعلّم جميع الخبراء وكل التفاصيل)
-    # ==================================================================
     def learn_from_trade(
-        self,
-        trade_side: str,
-        pnl_r: float,
-        close_stage: str,
-        max_fav_r: float,
-        secured_be: bool,
-        reentry_hit: bool,
-        tp1_hit: bool,
-        tp2_hit: bool,
-        council_votes: Dict[str, float],
-        hour_utc: int,
-        is_live: bool = True,
+        self, trade_side: str, pnl_r: float, close_stage: str, max_fav_r: float,
+        secured_be: bool, reentry_hit: bool, tp1_hit: bool, tp2_hit: bool,
+        council_votes: Dict[str, float], hour_utc: int, hold_sec: float = 0.0, is_live: bool = True
     ) -> Dict[str, Any]:
         wt = 1.0 if is_live else 0.45
-        is_win = pnl_r > 0.05
-        is_loss = pnl_r < -0.05
+        is_win, is_loss = pnl_r > 0.05, pnl_r < -0.05
         trade_dir = 1.0 if trade_side == "BUY" else -1.0
         p = self.policy
         lessons = []
-
-        # 1) Update all 8 Directional Experts
         updated = 0
+
+        # 1) Update all 11 Directional Experts
         for aid in DIRECTIONAL_AGENTS:
             v = float((council_votes or {}).get(aid, 0.0))
             if abs(v) < 0.08:
@@ -748,132 +691,111 @@ class SupremeCouncil12:
             s = self.agent_stats[aid]
             aligned = (v * trade_dir) > 0
             if (aligned and is_win) or ((not aligned) and is_loss):
-                s["correct"] += 1
-                s["weight"] = float(np.clip(s["weight"] + 0.05 * wt, 0.35, 2.80))
+                s["correct"] += 1; s["weight"] = float(np.clip(s["weight"] + 0.05 * wt, 0.35, 2.80))
             elif (aligned and is_loss) or ((not aligned) and is_win):
-                s["wrong"] += 1
-                s["weight"] = float(np.clip(s["weight"] - 0.05 * wt, 0.35, 2.80))
-            if aligned:
-                s["total_r"] = round(s["total_r"] + pnl_r * wt, 4)
-            self.weights[aid] = s["weight"]
-            self._save_agent(aid)
-            updated += 1
+                s["wrong"] += 1; s["weight"] = float(np.clip(s["weight"] - 0.05 * wt, 0.35, 2.80))
+            if aligned: s["total_r"] = round(s["total_r"] + pnl_r * wt, 4)
+            self.weights[aid] = s["weight"]; self._save_agent(aid); updated += 1
 
-        # 2) Learn Re-entry Specialist (reentry_bot)
+        # 2) Learn Re-entry Specialist
         if reentry_hit:
             rb = self.agent_stats["reentry_bot"]
             if is_win or pnl_r >= 0.0:
-                rb["correct"] += 1
-                rb["weight"] = float(np.clip(rb["weight"] + 0.06 * wt, 0.4, 2.5))
-                p["reentry_wins"] += 1.0
-                p["reentry_ratio"] = float(np.clip(p["reentry_ratio"] - 0.01 * wt, 0.36, 0.62))
-                lessons.append("تأكيد كفاءة التعزيز")
+                rb["correct"] += 1; rb["weight"] = float(np.clip(rb["weight"] + 0.06 * wt, 0.4, 2.5))
+                p["reentry_wins"] += 1.0; p["reentry_ratio"] = float(np.clip(p["reentry_ratio"] - 0.01 * wt, 0.36, 0.62))
+                lessons.append("نجاح التعزيز")
             else:
-                rb["wrong"] += 1
-                rb["weight"] = float(np.clip(rb["weight"] - 0.06 * wt, 0.4, 2.5))
-                p["reentry_losses"] += 1.0
-                p["reentry_ratio"] = float(np.clip(p["reentry_ratio"] + 0.02 * wt, 0.36, 0.62))
+                rb["wrong"] += 1; rb["weight"] = float(np.clip(rb["weight"] - 0.06 * wt, 0.4, 2.5))
+                p["reentry_losses"] += 1.0; p["reentry_ratio"] = float(np.clip(p["reentry_ratio"] + 0.02 * wt, 0.36, 0.62))
                 p["reentry_min_agree"] = float(np.clip(p["reentry_min_agree"] + 0.02 * wt, 0.45, 0.80))
-                lessons.append(f"توسيع مسافة التعزيز إلى {int(p['reentry_ratio']*100)}% SL")
+                lessons.append(f"تعديل مسافة التعزيز إلى {int(p['reentry_ratio']*100)}%")
             rb["total_r"] = round(rb["total_r"] + pnl_r * wt, 4)
-            self.weights["reentry_bot"] = rb["weight"]
-            self._save_agent("reentry_bot")
-            updated += 1
+            self.weights["reentry_bot"] = rb["weight"]; self._save_agent("reentry_bot"); updated += 1
 
-        # 3) Learn Early Loss Cut Specialist (early_cut_bot)
+        # 3) Learn Early Loss Cut Specialist
         ec = self.agent_stats["early_cut_bot"]
         if close_stage == "EARLY_LOSS_CUT":
-            saved = max(0.0, 1.0 + pnl_r)  # e.g. cut at -0.45R saves +0.55R vs -1.0R full SL
-            ec["correct"] += 1
-            ec["weight"] = float(np.clip(ec["weight"] + 0.06 * wt, 0.4, 2.5))
+            saved = max(0.0, 1.0 + pnl_r)
+            ec["correct"] += 1; ec["weight"] = float(np.clip(ec["weight"] + 0.06 * wt, 0.4, 2.5))
             ec["total_r"] = round(ec["total_r"] + saved * wt, 4)
-            p["early_cuts_count"] += 1.0
-            p["early_cuts_saved_r"] = round(p["early_cuts_saved_r"] + saved, 3)
-            self.weights["early_cut_bot"] = ec["weight"]
-            self._save_agent("early_cut_bot")
-            lessons.append(f"توفير {saved:.2f}R عبر القطع المبكر")
-            updated += 1
+            p["early_cuts_count"] += 1.0; p["early_cuts_saved_r"] = round(p["early_cuts_saved_r"] + saved, 3)
+            self.weights["early_cut_bot"] = ec["weight"]; self._save_agent("early_cut_bot")
+            lessons.append(f"توفير +{saved:.2f}R بالقطع المبكر"); updated += 1
         elif close_stage == "SL_HIT" and not secured_be:
-            # Full SL hit without early cut -> become slightly more responsive to council reversal
-            p["early_cut_flip_pct"] = float(np.clip(p["early_cut_flip_pct"] - 0.015 * wt, 0.64, 0.84))
-            p["sl_mult"] = float(np.clip(p["sl_mult"] + 0.02 * wt, 0.88, 1.50))
+            p["early_cut_flip_pct"] = float(np.clip(p["early_cut_flip_pct"] - 0.015 * wt, 0.62, 0.84))
+            p["sl_mult"] = float(np.clip(p["sl_mult"] + 0.02 * wt, 0.85, 1.45))
 
-        # 4) Learn Secure & Trailing Specialist (secure_bot)
+        # 4) Learn Secure & Trailing Specialist
         sb = self.agent_stats["secure_bot"]
-        if close_stage == "SL_HIT" and max_fav_r >= 0.42 and not secured_be:
-            sb["wrong"] += 1
-            p["early_be_r"] = float(np.clip(p["early_be_r"] - 0.03 * wt, 0.36, 0.80))
+        if close_stage == "SL_HIT" and max_fav_r >= 0.40 and not secured_be:
+            sb["wrong"] += 1; p["early_be_r"] = float(np.clip(p["early_be_r"] - 0.03 * wt, 0.35, 0.78))
             lessons.append(f"تبكير التأمين إلى +{p['early_be_r']:.2f}R")
         elif close_stage in ("BE_HIT", "TRAIL_HIT") and pnl_r >= 0.0:
-            sb["correct"] += 1
-            sb["weight"] = float(np.clip(sb["weight"] + 0.05 * wt, 0.4, 2.5))
+            sb["correct"] += 1; sb["weight"] = float(np.clip(sb["weight"] + 0.05 * wt, 0.4, 2.5))
             sb["total_r"] = round(sb["total_r"] + pnl_r * wt, 4)
-            p["secure_saves"] += 1.0
-            p["be_lock_usd"] = float(np.clip(p["be_lock_usd"] + 0.04 * wt, 0.40, 1.60))
+            p["secure_saves"] += 1.0; p["be_lock_usd"] = float(np.clip(p["be_lock_usd"] + 0.04 * wt, 0.40, 1.50))
             lessons.append(f"التأمين حمى +{pnl_r:.2f}R")
-        self.weights["secure_bot"] = sb["weight"]
-        self._save_agent("secure_bot")
-        updated += 1
+        self.weights["secure_bot"] = sb["weight"]; self._save_agent("secure_bot"); updated += 1
 
-        # 5) Learn Profit Booking & Target Specialist (profit_bot)
+        # 5) Learn Profit Booking & Target Specialist
         pb = self.agent_stats["profit_bot"]
         if close_stage in ("TP3_HIT", "TRAIL_HIT") or tp2_hit:
-            pb["correct"] += 1
-            pb["weight"] = float(np.clip(pb["weight"] + 0.05 * wt, 0.4, 2.5))
+            pb["correct"] += 1; pb["weight"] = float(np.clip(pb["weight"] + 0.05 * wt, 0.4, 2.5))
             pb["total_r"] = round(pb["total_r"] + pnl_r * wt, 4)
-            p["tp2_rr"] = float(np.clip(p["tp2_rr"] + 0.03 * wt, 1.30, 2.30))
+            p["tp2_rr"] = float(np.clip(p["tp2_rr"] + 0.03 * wt, 1.25, 2.25))
             p["tp1_book_pct"] = float(np.clip(p["tp1_book_pct"] - 0.015 * wt, 0.38, 0.65))
-            lessons.append(f"تحسين الأهداف (TP2={p['tp2_rr']:.2f}R)")
-        elif close_stage == "SL_HIT" and max_fav_r >= 0.60 and not tp1_hit:
-            pb["wrong"] += 1
-            p["tp1_rr"] = float(np.clip(p["tp1_rr"] - 0.03 * wt, 0.75, 1.30))
+        elif close_stage == "SL_HIT" and max_fav_r >= 0.55 and not tp1_hit:
+            pb["wrong"] += 1; p["tp1_rr"] = float(np.clip(p["tp1_rr"] - 0.03 * wt, 0.72, 1.25))
             p["tp1_book_pct"] = float(np.clip(p["tp1_book_pct"] + 0.02 * wt, 0.38, 0.65))
-            lessons.append(f"تقريب TP1 إلى {p['tp1_rr']:.2f}R لحجز أسرع")
-        self.weights["profit_bot"] = pb["weight"]
-        self._save_agent("profit_bot")
-        updated += 1
+            lessons.append(f"تقريب TP1 إلى {p['tp1_rr']:.2f}R")
+        self.weights["profit_bot"] = pb["weight"]; self._save_agent("profit_bot"); updated += 1
 
-        # 6) Learn Hourly Matrix
+        # 6) Learn Risk & Hold-Time Specialist (risk_lot_bot)
+        rl = self.agent_stats["risk_lot_bot"]
+        if close_stage == "TIME_EXIT":
+            if is_win:
+                rl["correct"] += 1; rl["weight"] = float(np.clip(rl["weight"] + 0.04 * wt, 0.4, 2.5))
+            else:
+                rl["wrong"] += 1; p["learned_hold_min"] = float(np.clip(p["learned_hold_min"] - 1.0 * wt, 16.0, 35.0))
+                lessons.append(f"تقليص وقت الانتظار إلى {int(p['learned_hold_min'])} د")
+        elif is_win:
+            rl["correct"] += 1; rl["total_r"] = round(rl["total_r"] + pnl_r * wt, 4)
+            p["base_risk_pct"] = float(np.clip(p["base_risk_pct"] + 0.02 * wt, 0.6, 1.5))
+        elif is_loss:
+            rl["wrong"] += 1; p["base_risk_pct"] = float(np.clip(p["base_risk_pct"] - 0.03 * wt, 0.6, 1.5))
+        self.weights["risk_lot_bot"] = rl["weight"]; self._save_agent("risk_lot_bot"); updated += 1
+
+        # 7) Hourly Matrix
         hr = int(hour_utc) % 24
         hs = self.hour_stats.setdefault(hr, {"trades": 0, "wins": 0, "losses": 0, "total_r": 0.0})
         hs["trades"] += 1
-        if is_win:
-            hs["wins"] += 1
-        elif is_loss:
-            hs["losses"] += 1
+        if is_win: hs["wins"] += 1
+        elif is_loss: hs["losses"] += 1
         hs["total_r"] = round(hs["total_r"] + pnl_r, 4)
         self._save_hour(hr)
 
         p["policy_updates"] += 1.0
         self._save_policy()
-
-        return {
-            "agents_updated": updated,
-            "hour_utc": hr,
-            "lessons": " | ".join(lessons[:3]) if lessons else "تحديث أوزان الـ 12 خبيراً",
-        }
+        return {"agents_updated": updated, "hour_utc": hr, "lessons": " | ".join(lessons[:3]) if lessons else "تحديث أوزان الـ 16 خبيراً"}
 
     def council_dashboard_text(self) -> str:
         lines = []
-        ordered = sorted(self.agent_stats.items(), key=lambda kv: kv[1]["weight"], reverse=True)
-        for aid, s in ordered:
+        for aid, s in sorted(self.agent_stats.items(), key=lambda kv: kv[1]["weight"], reverse=True):
             tot = s["correct"] + s["wrong"]
             acc = (100.0 * s["correct"] / tot) if tot > 0 else 50.0
-            lines.append(
-                f"• <b>{AGENT_META[aid]['ar']}</b>: وزن <code>{s['weight']:.2f}x</code> | دقة <b>{acc:.0f}%</b> ({s['correct']}/{tot}) | <code>{s['total_r']:+.2f}R</code>"
-            )
+            lines.append(f"• <b>{AGENT_META[aid]['ar']}</b>: <code>{s['weight']:.2f}x</code> | دقة <b>{acc:.0f}%</b> ({s['correct']}/{tot}) | <code>{s['total_r']:+.2f}R</code>")
         p = self.policy
         pol_txt = (
             f"• <b>التأمين (BE+):</b> عند <code>+{p['early_be_r']:.2f}R</code> بربح <code>+${p['be_lock_usd']:.2f}</code> | تتبع <code>${p['trail_dist_usd']:.2f}</code>\n"
-            f"• <b>حجز الأرباح:</b> <code>{int(p['tp1_book_pct']*100)}%</code> عند TP1 (<code>{p['tp1_rr']:.2f}R</code>) | <code>{int(p['tp2_book_pct']*100)}%</code> عند TP2 (<code>{p['tp2_rr']:.2f}R</code>)\n"
+            f"• <b>حجز الأرباح:</b> <code>{int(p['tp1_book_pct']*100)}%</code> عند TP1 (<code>{p['tp1_rr']:.2f}R</code>) | <code>{int(p['tp2_book_pct']*100)}%</code> عند TP2\n"
             f"• <b>التعزيز الذكي:</b> مسافة <code>{int(p['reentry_ratio']*100)}%</code> SL | إلغاءات وقائية: <code>{int(p['reentry_blocked'])}</code>\n"
             f"• <b>قطع الخسارة المبكر:</b> عند <code>{p['early_cut_r']:.2f}R</code> (انقلاب ≥<code>{int(p['early_cut_flip_pct']*100)}%</code>) | موفّر: <code>+{p['early_cuts_saved_r']:.2f}R</code>\n"
-            f"• <b>إنقاذات التأمين:</b> <code>{int(p['secure_saves'])}</code> | تحديثات التعلم الشامل: <code>{int(p['policy_updates'])}</code>"
+            f"• <b>المخاطرة والوقت:</b> أساسي <code>{p['base_risk_pct']:.2f}%</code> | مدة الصفقة: <code>{int(p['learned_hold_min'])} د</code> | تحديثات: <code>{int(p['policy_updates'])}</code>"
         )
         return (
-            "🏛️ <b>المجلس الأعلى للخبراء الـ 12 — الأوزان والدقة الحية</b>\n<blockquote>"
+            "🏛️ <b>المجلس الأعلى للخبراء الـ 16 — الأوزان والدقة الحية</b>\n<blockquote>"
             + "\n".join(lines)
-            + "</blockquote>\n\n🧠 <b>القرارات المتعلَّمة تلقائياً (دخول/تعزيز/قطع خسارة/تأمين/أرباح):</b>\n<blockquote>"
+            + "</blockquote>\n\n🧠 <b>السياسة الشاملة المتعلَّمة تلقائياً:</b>\n<blockquote>"
             + pol_txt
             + "</blockquote>"
         )
@@ -881,28 +803,12 @@ class SupremeCouncil12:
     def news_clock_dashboard_text(self) -> str:
         cal = self.news_feed.check_window()
         up = cal.get("upcoming") or []
-        news_lines = (
-            [f"• {'🔴' if e['impact']=='high' else '🟠'} <code>{e['bg_time']}</code> — {e['title']} (بعد {e['in_min']} د)" for e in up]
-            if up else ["• لا توجد أخبار USD عالية الخطورة خلال الساعات الأربع القادمة ✅"]
-        )
-        ranked_h = sorted(
-            [(hr, s) for hr, s in self.hour_stats.items() if s["trades"] > 0],
-            key=lambda kv: (kv[1]["total_r"], kv[1]["wins"] / max(kv[1]["trades"], 1)),
-            reverse=True,
-        )
-        hr_lines = (
-            [
-                f"• الساعة <code>{(hr+3)%24:02d}:00</code> بغداد: صفقات <code>{s['trades']}</code> | نجاح <b>{100.0*s['wins']/max(s['trades'],1):.0f}%</b> | صافي <b>{s['total_r']:+.2f}R</b>"
-                for hr, s in ranked_h[:6]
-            ]
-            if ranked_h else ["• جاري تجميع إحصائيات ساعات الدخول تلقائياً..."]
-        )
+        news_lines = [f"• {'🔴' if e['impact']=='high' else '🟠'} <code>{e['bg_time']}</code> — {e['title']} (بعد {e['in_min']} د)" for e in up] if up else ["• لا توجد أخبار USD عالية الخطورة خلال الساعات الأربع القادمة ✅"]
+        ranked_h = sorted([(hr, s) for hr, s in self.hour_stats.items() if s["trades"] > 0], key=lambda kv: (kv[1]["total_r"], kv[1]["wins"] / max(kv[1]["trades"], 1)), reverse=True)
+        hr_lines = [f"• الساعة <code>{(hr+3)%24:02d}:00</code> بغداد: صفقات <code>{s['trades']}</code> | نجاح <b>{100.0*s['wins']/max(s['trades'],1):.0f}%</b> | صافي <b>{s['total_r']:+.2f}R</b>" for hr, s in ranked_h[:6]] if ranked_h else ["• جاري تجميع إحصائيات ساعات الدخول تلقائياً..."]
         _, dxy_px = self.dxy_feed.get_dxy_signal()
-        dxy_line = f"\n💵 <b>مؤشر الدولار الحي (DXY):</b> <code>{dxy_px if dxy_px > 0 else 'قيد التحديث'}</code>"
         return (
-            "📰 <b>تقرير الأخبار الاقتصادية (USD / XAU)</b>\n<blockquote>"
-            + "\n".join(news_lines)
-            + f"</blockquote>{dxy_line}\n\n⏰ <b>أفضل ساعات التداول التي تعلّمها البوت:</b>\n<blockquote>"
-            + "\n".join(hr_lines)
-            + "</blockquote>"
+            "📰 <b>تقرير الأخبار الاقتصادية (USD / XAU)</b>\n<blockquote>" + "\n".join(news_lines)
+            + f"</blockquote>\n💵 <b>مؤشر الدولار الحي (DXY):</b> <code>{dxy_px if dxy_px > 0 else 'قيد التحديث'}</code>\n\n⏰ <b>أفضل ساعات التداول التي تعلّمها البوت:</b>\n<blockquote>"
+            + "\n".join(hr_lines) + "</blockquote>"
         )

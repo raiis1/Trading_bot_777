@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-APEX-DNA v18.0 — محرك المجلس الأعلى للخبراء الـ 12 (تصويت شامل على كل تفاصيل الصفقة + تعلّم كل خبير)
+APEX-DNA v19.0 — محرك المجلس الأعلى للخبراء الـ 16 + حساب دقيق للنقاط (Pips) + ضبط تلقائي لـ 45–55 صفقة يومياً
 """
 
 import json
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -13,30 +14,32 @@ import requests
 
 import config
 from apex_brain import ApexDNABrain, ar_regime, extract_features_and_regime
-from council_agents import SupremeCouncil12
+from council_agents import SupremeCouncil16
 from market_feed import MarketFeed
 
 BG_TZ = timezone(timedelta(hours=3))
 
 PACE_PRESETS = {
-    "FAST": {"label": "سريع جداً (45–65 صفقة)", "min": 45, "max": 65, "cap": 80, "cool": 20, "hold": 30, "base": 0.14},
-    "BALANCED": {"label": "متوازن (30–45 صفقة)", "min": 30, "max": 45, "cap": 60, "cool": 35, "hold": 40, "base": 0.18},
-    "SNIPER": {"label": "قناص دقيق (15–28 صفقة)", "min": 15, "max": 28, "cap": 38, "cool": 90, "hold": 55, "base": 0.25},
+    "FAST": {"label": "سريع (45–55 صفقة/يوم)", "min": 45, "max": 55, "cap": 75, "cool": 15, "hold": 24, "base": 0.13},
+    "BALANCED": {"label": "متوازن (30–45 صفقة/يوم)", "min": 30, "max": 45, "cap": 60, "cool": 30, "hold": 34, "base": 0.17},
+    "SNIPER": {"label": "قناص دقيق (18–28 صفقة/يوم)", "min": 18, "max": 28, "cap": 38, "cool": 80, "hold": 48, "base": 0.24},
 }
 
 CONSENSUS_LEVELS = {
-    "FLEX": {"pct": 65, "label": "مرن (≥65% توافق)"},
-    "STRONG": {"pct": 72, "label": "قوي (≥72% توافق)"},
-    "STRICT": {"pct": 80, "label": "إجماع صارم (≥80%)"},
+    "AUTO": {"pct": 0, "label": "⚡ تلقائي ذكي (لتحقيق 45–55 صفقة)"},
+    "FLEX": {"pct": 62, "label": "🗳️ مرن ثابت (≥62%)"},
+    "STRONG": {"pct": 70, "label": "🗳️ قوي ثابت (≥70%)"},
+    "STRICT": {"pct": 78, "label": "🏛️ صارم ثابت (≥78%)"},
 }
 
 
-def utc_day() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def utc_day() -> str: return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def bg_day() -> str: return datetime.now(BG_TZ).strftime("%Y-%m-%d")
 
 
-def bg_day() -> str:
-    return datetime.now(BG_TZ).strftime("%Y-%m-%d")
+def calc_pips(usd_diff: float) -> int:
+    """Standard Gold pip convention: $1.00 = 10 pips (e.g. $5.20 = 52 pips)."""
+    return int(round(usd_diff * 10.0))
 
 
 class RelayBridge:
@@ -48,8 +51,7 @@ class RelayBridge:
     def emit(self, ev: Dict[str, Any]) -> bool:
         try:
             r = self.s.post(config.RELAY_URL, json=ev, headers=self.hdr, timeout=4)
-            if r.status_code == 200 and r.json().get("ok"):
-                return True
+            if r.status_code == 200 and r.json().get("ok"): return True
         except Exception:
             pass
         if ev.get("type") != "HEARTBEAT":
@@ -60,8 +62,7 @@ class RelayBridge:
     def poll_commands(self) -> List[Dict[str, Any]]:
         try:
             r = self.s.get(config.RELAY_CMD_URL, headers=self.hdr, timeout=3)
-            if r.status_code == 200:
-                return r.json().get("commands") or []
+            if r.status_code == 200: return r.json().get("commands") or []
         except Exception:
             pass
         return []
@@ -95,6 +96,7 @@ class TradeTracker:
     def _make_pos(self, plan: Dict[str, Any], idx: int = 0) -> Dict[str, Any]:
         return dict(
             plan,
+            trade_uid=uuid.uuid4().hex[:10],
             opened_at=time.time(),
             orig_sl=plan["sl"],
             risk=max(abs(plan["entry"] - plan["sl"]), 1.0),
@@ -107,24 +109,19 @@ class TradeTracker:
             trail_active=False,
             max_fav_r=0.0,
             realized_r=0.0,
+            realized_usd=0.0,
             rem=1.0,
             daily_index=idx,
         )
 
     def open_live(self, plan: Dict[str, Any], idx: int) -> Dict[str, Any]:
-        t = self._make_pos(plan, idx)
-        self.live_trades.append(t)
-        return t
+        t = self._make_pos(plan, idx); self.live_trades.append(t); return t
 
     def open_training(self, plan: Dict[str, Any]) -> Dict[str, Any]:
-        t = self._make_pos(plan, 0)
-        t["is_training"] = True
-        self.training_trades.append(t)
-        return t
+        t = self._make_pos(plan, 0); t["is_training"] = True; self.training_trades.append(t); return t
 
     def open_shadow(self, plan: Dict[str, Any]) -> None:
-        if any(s["strategy_id"] == plan["strategy_id"] for s in self.shadow_trades):
-            return
+        if any(s["strategy_id"] == plan["strategy_id"] for s in self.shadow_trades): return
         self.shadow_trades.append(self._make_pos(plan, 0))
 
     def _log(self, t: Dict[str, Any], px: float, stage: str, r: float, kind: int) -> None:
@@ -134,259 +131,256 @@ class TradeTracker:
                 (utc_day(), datetime.now(timezone.utc).isoformat(), t["strategy_id"], t["regime"], t["side"], t["entry"], px, stage, round(r, 4), kind),
             )
 
+    def _price_move_usd(self, t: Dict[str, Any], px: float) -> float:
+        return (px - t["entry"]) if t["side"] == "BUY" else (t["entry"] - px)
+
     def manual_secure_live(self, price: float, relay: RelayBridge) -> str:
-        if not self.live_trades:
-            return "لا توجد صفقة مفتوحة حالياً لتأمينها."
-        t = self.live_trades[0]
-        ib = t["side"] == "BUY"
+        if not self.live_trades: return "لا توجد صفقة مفتوحة حالياً لتأمينها."
+        t = self.live_trades[0]; ib = t["side"] == "BUY"
         lock = float(t.get("be_lock_usd", 0.65))
         cand = round(t["entry"] + lock, 2) if ib else round(t["entry"] - lock, 2)
         new_sl = cand if ((price > cand + 0.2) if ib else (price < cand - 0.2)) else t["entry"]
-        t["sl"] = new_sl
-        t["secured_be"] = True
+        t["sl"] = new_sl; t["secured_be"] = True
+        mv_usd = self._price_move_usd(t, price)
         relay.emit({
-            "type": "TRADE_UPDATE", "symbol": config.SYMBOL, "side": t["side"], "stage": "EARLY_SECURE",
-            "price": round(price, 2), "pnl_r": round(((price - t["entry"]) / t["risk"]) if ib else ((t["entry"] - price) / t["risk"]), 2),
+            "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
+            "stage": "EARLY_SECURE", "price": round(price, 2), "new_sl": new_sl,
+            "pnl_r": round(mv_usd / t["risk"], 2), "pnl_usd": round(mv_usd, 2), "pnl_pips": calc_pips(mv_usd),
             "strategy_name": t.get("strategy_name", t["strategy_id"]),
             "note": f"🛡️ تأمين يدوي من المطور — نقل الستوب إلى <code>{new_sl}</code>",
             "is_training": bool(t.get("is_training", False)),
         })
-        return f"🛡️ تم تأمين الصفقة على <code>{new_sl}</code> وإرسال الإشعار للجميع."
+        return f"🛡️ تم تأمين الصفقة على <code>{new_sl}</code> وإرسال الإشعار للقناة والجميع."
 
     def manual_book_live(self, price: float, relay: RelayBridge) -> str:
-        if not self.live_trades:
-            return "لا توجد صفقة مفتوحة حالياً لحجز أرباحها."
+        if not self.live_trades: return "لا توجد صفقة مفتوحة حالياً لحجز أرباحها."
         t = self.live_trades[0]
-        if t["rem"] <= 0.25:
-            return "تم حجز معظم أرباح الصفقة مسبقاً."
-        ib = t["side"] == "BUY"
-        cur_r = ((price - t["entry"]) / t["risk"]) if ib else ((t["entry"] - price) / t["risk"])
+        if t["rem"] <= 0.25: return "تم حجز معظم أرباح الصفقة مسبقاً."
+        mv_usd = self._price_move_usd(t, price)
         bf = round(t["rem"] * 0.50, 2)
-        t["realized_r"] += bf * cur_r
+        t["realized_r"] += bf * (mv_usd / t["risk"])
+        t["realized_usd"] += bf * mv_usd
         t["rem"] = round(t["rem"] - bf, 2)
-        t["sl"] = t["entry"]
-        t["secured_be"] = True
+        t["sl"] = t["entry"]; t["secured_be"] = True
         relay.emit({
-            "type": "TRADE_UPDATE", "symbol": config.SYMBOL, "side": t["side"], "stage": "TP1_BOOK",
-            "price": round(price, 2), "pnl_r": round(t["realized_r"], 2),
+            "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
+            "stage": "TP1_BOOK", "price": round(price, 2), "new_sl": t["sl"], "book_pct": int(bf * 100),
+            "pnl_r": round(t["realized_r"], 2), "pnl_usd": round(mv_usd, 2), "pnl_pips": calc_pips(mv_usd),
             "strategy_name": t.get("strategy_name", t["strategy_id"]),
             "note": f"💰 حجز أرباح يدوي ({int(bf*100)}%) + تأمين المتبقي على الدخول <code>{t['sl']}</code>",
             "is_training": bool(t.get("is_training", False)),
         })
-        return f"💰 تم حجز {int(bf*100)}% عند <code>{round(price,2)}</code> وتأمين المتبقي."
+        return f"💰 تم حجز {int(bf*100)}% عند <code>{round(price,2)}</code> ({calc_pips(mv_usd):+d} نقطة) وتأمين المتبقي."
 
-    def force_close_live(self, price: float, brain: ApexDNABrain, council: SupremeCouncil12, relay: RelayBridge) -> str:
-        if not self.live_trades:
-            return "لا توجد صفقة منشورة مفتوحة حالياً لإغلاقها."
+    def force_close_live(self, price: float, brain: ApexDNABrain, council: SupremeCouncil16, relay: RelayBridge) -> str:
+        if not self.live_trades: return "لا توجد صفقة منشورة مفتوحة حالياً لإغلاقها."
         t = self.live_trades.pop(0)
-        ib = t["side"] == "BUY"
-        mr = ((price - t["entry"]) / t["risk"]) if ib else ((t["entry"] - price) / t["risk"])
-        tot = t["realized_r"] + t["rem"] * mr
+        mv_usd = self._price_move_usd(t, price)
+        tot_r = t["realized_r"] + t["rem"] * (mv_usd / t["risk"])
+        tot_usd = t["realized_usd"] + t["rem"] * mv_usd
         self.last_close_ts = time.time()
-        self._log(t, price, "MANUAL_CLOSE", tot, 1)
-        li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot, t["feature_vec"], is_live=True)
+        self._log(t, price, "MANUAL_CLOSE", tot_r, 1)
+        li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot_r, t["feature_vec"], is_live=True)
         ci = council.learn_from_trade(
-            t["side"], tot, "MANUAL_CLOSE", t["max_fav_r"], t["secured_be"], t["reentry_hit"],
-            t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), is_live=True,
+            t["side"], tot_r, "MANUAL_CLOSE", t["max_fav_r"], t["secured_be"], t["reentry_hit"],
+            t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), time.time() - t["opened_at"], is_live=True,
         )
         relay.emit({
-            "type": "TRADE_UPDATE", "symbol": config.SYMBOL, "side": t["side"], "stage": "MANUAL_CLOSE",
-            "price": round(price, 2), "pnl_r": round(tot, 2), "strategy_name": t.get("strategy_name", t["strategy_id"]),
+            "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
+            "stage": "MANUAL_CLOSE", "price": round(price, 2),
+            "pnl_r": round(tot_r, 2), "pnl_usd": round(tot_usd, 2), "pnl_pips": calc_pips(tot_usd),
+            "strategy_name": t.get("strategy_name", t["strategy_id"]),
             "note": f"🧠 إغلاق يدوي (#{li['online_updates']}) | {ci['lessons']}",
             "is_training": bool(t.get("is_training", False)),
         })
-        return f"✅ تم إغلاق الصفقة عند <code>{round(price,2)}</code> بنتيجة <b>{tot:+.2f}R</b> وتحديث الخبراء الـ 12."
+        return f"✅ تم إغلاق الصفقة عند <code>{round(price,2)}</code> ({calc_pips(tot_usd):+d} نقطة | <b>{tot_r:+.2f}R</b>) وتحديث الـ 16 خبيراً."
 
     def _step_position(
         self, t: Dict[str, Any], price: float, high: float, low: float,
-        council: SupremeCouncil12, council_res: Dict[str, Any], max_hold_min: int, now: float
+        council: SupremeCouncil16, council_res: Dict[str, Any], max_hold_min: int, now: float
     ):
-        ib = t["side"] == "BUY"
-        rk = t["risk"]
+        ib = t["side"] == "BUY"; rk = t["risk"]
         updates = []
-        closed_stage, ex, tot = None, price, 0.0
+        closed_stage, ex, tot_r, tot_usd = None, price, 0.0, 0.0
 
         fav_px = high if ib else low
-        fav_r = ((fav_px - t["entry"]) / rk) if ib else ((t["entry"] - fav_px) / rk)
-        if fav_r > t["max_fav_r"]:
-            t["max_fav_r"] = round(fav_r, 3)
+        fav_usd = self._price_move_usd(t, fav_px)
+        fav_r = fav_usd / rk
+        if fav_r > t["max_fav_r"]: t["max_fav_r"] = round(fav_r, 3)
 
-        # Real-time 12-Expert Live Management Vote!
         mgmt = council.evaluate_live_management(t, price, council_res)
 
-        # 1) Smart Voted Re-entry (تعزيز بالتصويت أو إلغاء التعزيز الخاطئ)
+        # 1) Smart Voted Re-entry
         if not t["reentry_hit"] and not t["reentry_vetoed"] and not t["tp1_hit"] and not t["secured_be"]:
             if (ib and low <= t["reentry"]) or (not ib and high >= t["reentry"]):
                 if mgmt["allow_reentry"]:
                     t["reentry_hit"] = True
                     t["entry"] = round(0.5 * (t["entry"] + t["reentry"]), 2)
-                    updates.append(("REENTRY_FILLED", t["reentry"], 0.0, f"⚡ موافقة المجلس على التعزيز — متوسط الدخول الجديد: <code>{t['entry']}</code>"))
+                    updates.append(("REENTRY_FILLED", t["reentry"], 0.0, 0.0, {"avg_entry": t["entry"]}, f"⚡ موافقة الخبراء على التعزيز — متوسط الدخول الجديد: <code>{t['entry']}</code>"))
                 else:
                     t["reentry_vetoed"] = True
-                    council.policy["reentry_blocked"] += 1.0
-                    council._save_policy()
-                    updates.append(("REENTRY_VETOED", round(price, 2), mgmt["cur_r"], f"🚫 {mgmt['reentry_reason']}"))
+                    council.policy["reentry_blocked"] += 1.0; council._save_policy()
+                    mv_u = self._price_move_usd(t, price)
+                    updates.append(("REENTRY_VETOED", round(price, 2), mgmt["cur_r"], mv_u, {}, f"🚫 {mgmt['reentry_reason']}"))
 
-        # 2) Check SL / Break-Even / Trailing Stop Hit
+        # 2) SL / BE / Trailing Stop Hit
         if (ib and low <= t["sl"]) or (not ib and high >= t["sl"]):
-            ex = t["sl"]
-            mr = ((ex - t["entry"]) / rk) if ib else ((t["entry"] - ex) / rk)
-            tot = t["realized_r"] + t["rem"] * mr
+            ex = t["sl"]; mv_u = self._price_move_usd(t, ex)
+            tot_r = t["realized_r"] + t["rem"] * (mv_u / rk)
+            tot_usd = t["realized_usd"] + t["rem"] * mv_u
             closed_stage = "TRAIL_HIT" if t["trail_active"] else ("BE_HIT" if (t["secured_be"] or t["tp1_hit"]) else "SL_HIT")
 
-        # 3) Check TP3 Full Completion
+        # 3) TP3 Full Completion
         elif (ib and high >= t["tp3"]) or (not ib and low <= t["tp3"]):
-            ex = t["tp3"]
-            tot = t["realized_r"] + t["rem"] * (abs(t["tp3"] - t["entry"]) / rk)
+            ex = t["tp3"]; mv_u = abs(t["tp3"] - t["entry"])
+            tot_r = t["realized_r"] + t["rem"] * (mv_u / rk)
+            tot_usd = t["realized_usd"] + t["rem"] * mv_u
             closed_stage = "TP3_HIT"
 
-        # 4) Early Loss Cut by 12-Expert Council Vote (الخروج المبكر بخسارة أقل قبل ضرب SL)
+        # 4) Early Loss Cut by 16-Expert Vote
         elif mgmt["early_cut"]:
-            ex = round(price, 2)
-            tot = t["realized_r"] + t["rem"] * mgmt["cur_r"]
-            closed_stage = "EARLY_LOSS_CUT"
-            t["_close_reason"] = mgmt["cut_reason"]
+            ex = round(price, 2); mv_u = self._price_move_usd(t, ex)
+            tot_r = t["realized_r"] + t["rem"] * (mv_u / rk)
+            tot_usd = t["realized_usd"] + t["rem"] * mv_u
+            closed_stage = "EARLY_LOSS_CUT"; t["_close_reason"] = mgmt["cut_reason"]
 
         else:
-            # 5) Early Break-Even Securing (تأمين الصفقة المبكر)
             lock_usd = float(t.get("be_lock_usd", 0.65))
+            # 5) Early Break-Even Secure
             if mgmt["dynamic_secure"] and not t["tp1_hit"]:
                 t["secured_be"] = True
                 new_sl = round(t["entry"] + lock_usd, 2) if ib else round(t["entry"] - lock_usd, 2)
                 t["sl"] = new_sl
-                updates.append(("EARLY_SECURE", round(price, 2), round(fav_r, 2), f"🛡️ تصويت المجلس بالتأمين — نقل الستوب إلى <code>{new_sl}</code> (+${lock_usd:.2f})"))
+                mv_u = self._price_move_usd(t, price)
+                updates.append(("EARLY_SECURE", round(price, 2), round(fav_r, 2), mv_u, {"new_sl": new_sl}, f"🛡️ تصويت المجلس بالتأمين — نقل الستوب إلى <code>{new_sl}</code> (+${lock_usd:.2f})"))
 
-            # 6) Dynamic Early Partial Profit Booking (حجز أرباح مبكر عند ضعف الزخم)
+            # 6) Dynamic Early Partial Profit Booking
             if mgmt["dynamic_book"] and not t["dyn_booked"] and t["rem"] > 0.45:
-                t["dyn_booked"] = True
-                t["secured_be"] = True
-                bf = round(t["rem"] * 0.40, 2)
-                t["realized_r"] += bf * max(mgmt["cur_r"], 0.0)
+                t["dyn_booked"] = True; t["secured_be"] = True
+                bf = round(t["rem"] * 0.40, 2); mv_u = max(self._price_move_usd(t, price), 0.0)
+                t["realized_r"] += bf * (mv_u / rk); t["realized_usd"] += bf * mv_u
                 t["rem"] = round(t["rem"] - bf, 2)
                 new_sl = round(t["entry"] + max(lock_usd, 0.8), 2) if ib else round(t["entry"] - max(lock_usd, 0.8), 2)
                 t["sl"] = new_sl
-                updates.append(("DYNAMIC_BOOK", round(price, 2), round(t["realized_r"], 2), f"💰 {mgmt['book_reason']} ({int(bf*100)}%) + تأمين <code>{new_sl}</code>"))
+                updates.append(("DYNAMIC_BOOK", round(price, 2), round(t["realized_r"], 2), mv_u, {"new_sl": new_sl, "book_pct": int(bf * 100)}, f"💰 {mgmt['book_reason']} ({int(bf*100)}%) + تأمين <code>{new_sl}</code>"))
 
             # 7) TP1 Partial Booking + Secure
             if not t["tp1_hit"] and ((ib and high >= t["tp1"]) or (not ib and low <= t["tp1"])):
-                t["tp1_hit"] = True
-                t["secured_be"] = True
+                t["tp1_hit"] = True; t["secured_be"] = True
                 book1 = min(float(t.get("tp1_book_pct", 0.50)), max(0.0, t["rem"] - 0.20))
-                t["realized_r"] += book1 * (abs(t["tp1"] - t["entry"]) / rk)
+                mv_u = abs(t["tp1"] - t["entry"])
+                t["realized_r"] += book1 * (mv_u / rk); t["realized_usd"] += book1 * mv_u
                 t["rem"] = round(max(0.15, t["rem"] - book1), 2)
                 new_sl = round(t["entry"] + max(lock_usd, 1.0), 2) if ib else round(t["entry"] - max(lock_usd, 1.0), 2)
                 t["sl"] = new_sl
-                updates.append(("TP1_BOOK", t["tp1"], round(t["realized_r"], 2), f"💰 حجز أرباح {int(book1*100)}% عند TP1 + تأمين المتبقي ({int(t['rem']*100)}%) على <code>{new_sl}</code>"))
+                updates.append(("TP1_BOOK", t["tp1"], round(t["realized_r"], 2), mv_u, {"new_sl": new_sl, "book_pct": int(book1 * 100)}, f"💰 حجز أرباح {int(book1*100)}% عند TP1 + تأمين المتبقي ({int(t['rem']*100)}%) على <code>{new_sl}</code>"))
 
             # 8) TP2 Additional Booking + Lock SL at TP1
             if t["tp1_hit"] and not t["tp2_hit"] and ((ib and high >= t["tp2"]) or (not ib and low <= t["tp2"])):
-                t["tp2_hit"] = True
-                t["trail_active"] = True
+                t["tp2_hit"] = True; t["trail_active"] = True
                 book2 = min(float(t.get("tp2_book_pct", 0.30)), max(0.0, t["rem"] - 0.15))
-                t["realized_r"] += book2 * (abs(t["tp2"] - t["entry"]) / rk)
+                mv_u = abs(t["tp2"] - t["entry"])
+                t["realized_r"] += book2 * (mv_u / rk); t["realized_usd"] += book2 * mv_u
                 t["rem"] = round(max(0.10, t["rem"] - book2), 2)
                 t["sl"] = t["tp1"]
-                updates.append(("TP2_BOOK", t["tp2"], round(t["realized_r"], 2), f"🎯 حجز {int(book2*100)}% إضافية + رفع الستوب إلى TP1 (<code>{t['tp1']}</code>)"))
+                updates.append(("TP2_BOOK", t["tp2"], round(t["realized_r"], 2), mv_u, {"new_sl": t["tp1"], "book_pct": int(book2 * 100)}, f"🎯 حجز {int(book2*100)}% إضافية عند TP2 + رفع الستوب إلى TP1 (<code>{t['tp1']}</code>)"))
 
             # 9) Dynamic Trailing Stop after TP1
             if t["tp1_hit"]:
-                trail_d = float(t.get("trail_dist_usd", 3.20))
+                trail_d = float(t.get("trail_dist_usd", 2.80))
                 cand_sl = round(high - trail_d, 2) if ib else round(low + trail_d, 2)
                 if (cand_sl >= t["sl"] + config.TRAIL_STEP_USD) if ib else (cand_sl <= t["sl"] - config.TRAIL_STEP_USD):
-                    t["sl"] = cand_sl
-                    t["trail_active"] = True
-                    updates.append(("TRAIL_UPDATE", round(price, 2), round(t["realized_r"] + t["rem"] * max(fav_r, 0.0), 2), f"🔒 تتبع متحرك — رفع ستوب حماية الأرباح إلى <code>{cand_sl}</code>"))
+                    t["sl"] = cand_sl; t["trail_active"] = True
+                    mv_u = self._price_move_usd(t, price)
+                    updates.append(("TRAIL_UPDATE", round(price, 2), round(t["realized_r"] + t["rem"] * max(fav_r, 0.0), 2), mv_u, {"new_sl": cand_sl}, f"🔒 تتبع متحرك — رفع الستوب إلى <code>{cand_sl}</code>"))
 
-            # 10) Time-Exit
-            if (now - t["opened_at"]) >= max_hold_min * 60:
-                mr = ((price - t["entry"]) / rk) if ib else ((t["entry"] - price) / rk)
-                tot = t["realized_r"] + t["rem"] * mr
+            # 10) Learned Hold-Time Exit
+            eff_hold = min(max_hold_min, int(council.policy.get("learned_hold_min", max_hold_min)))
+            if (now - t["opened_at"]) >= eff_hold * 60:
+                mv_u = self._price_move_usd(t, price)
+                tot_r = t["realized_r"] + t["rem"] * (mv_u / rk)
+                tot_usd = t["realized_usd"] + t["rem"] * mv_u
                 closed_stage = "TIME_EXIT"
 
-        return updates, closed_stage, ex, tot
+        return updates, closed_stage, ex, tot_r, tot_usd
 
     def step_all(
         self, price: float, high: float, low: float,
-        brain: ApexDNABrain, council: SupremeCouncil12, council_res: Dict[str, Any],
+        brain: ApexDNABrain, council: SupremeCouncil16, council_res: Dict[str, Any],
         relay: RelayBridge, max_hold_min: int, stealth: bool
     ) -> None:
         now = time.time()
 
-        # 1) Live trade (strictly 1-by-1)
         keep_live = []
         for t in self.live_trades:
             is_priv = bool(t.get("is_training", False)) or stealth
-            updates, st, ex, tot = self._step_position(t, price, high, low, council, council_res, max_hold_min, now)
-            for u_st, u_px, u_r, u_note in updates:
+            updates, st, ex, tot_r, tot_usd = self._step_position(t, price, high, low, council, council_res, max_hold_min, now)
+            for u_st, u_px, u_r, u_usd, u_meta, u_note in updates:
                 relay.emit({
-                    "type": "TRADE_UPDATE", "symbol": config.SYMBOL, "side": t["side"], "stage": u_st,
-                    "price": u_px, "pnl_r": u_r, "strategy_name": t.get("strategy_name", t["strategy_id"]),
-                    "note": u_note, "is_training": is_priv,
+                    "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
+                    "stage": u_st, "price": u_px, "pnl_r": u_r, "pnl_usd": round(u_usd, 2), "pnl_pips": calc_pips(u_usd),
+                    "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": u_note, "is_training": is_priv, **u_meta,
                 })
             if st:
                 self.last_close_ts = now
-                self._log(t, ex, st, tot, 2 if is_priv else 1)
-                li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot, t["feature_vec"], is_live=not is_priv, is_training=is_priv, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
+                self._log(t, ex, st, tot_r, 2 if is_priv else 1)
+                li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot_r, t["feature_vec"], is_live=not is_priv, is_training=is_priv, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
                 ci = council.learn_from_trade(
-                    t["side"], tot, st, t["max_fav_r"], t["secured_be"], t["reentry_hit"],
-                    t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), is_live=not is_priv,
+                    t["side"], tot_r, st, t["max_fav_r"], t["secured_be"], t["reentry_hit"],
+                    t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), now - t["opened_at"], is_live=not is_priv,
                 )
                 extra = f"✂️ {t['_close_reason']}\n" if t.get("_close_reason") else ""
                 note = f"{extra}🧠 تعلّم شامل (#{li['online_updates']}) | تحديث {ci['agents_updated']} خبيراً\n📌 الدرس: {ci['lessons']}"
-                if li.get("evolved_name"):
-                    note += f"\n🧬 ابتكار: {li['evolved_name']} (جيل {li['generation']})"
+                if li.get("evolved_name"): note += f"\n🧬 ابتكار: {li['evolved_name']} (جيل {li['generation']})"
                 relay.emit({
-                    "type": "TRADE_UPDATE", "symbol": config.SYMBOL, "side": t["side"], "stage": st,
-                    "price": round(ex, 2), "pnl_r": round(tot, 2), "strategy_name": t.get("strategy_name", t["strategy_id"]),
-                    "note": note, "is_training": is_priv,
+                    "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
+                    "stage": st, "price": round(ex, 2), "pnl_r": round(tot_r, 2), "pnl_usd": round(tot_usd, 2), "pnl_pips": calc_pips(tot_usd),
+                    "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": note, "is_training": is_priv,
                 })
-                print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({tot:+.2f}R) | {ci['lessons']}", flush=True)
+                print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({calc_pips(tot_usd):+d} pips | {tot_r:+.2f}R) | {ci['lessons']}", flush=True)
             else:
                 keep_live.append(t)
         self.live_trades = keep_live
 
-        # 2) Unpublished Active Training Trades
         keep_tr = []
         for t in self.training_trades:
-            _, st, ex, tot = self._step_position(t, price, high, low, council, council_res, max_hold_min, now)
+            _, st, ex, tot_r, tot_usd = self._step_position(t, price, high, low, council, council_res, max_hold_min, now)
             if st:
-                self._log(t, ex, st, tot, 2)
-                li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot, t["feature_vec"], is_live=False, is_training=True, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
+                self._log(t, ex, st, tot_r, 2)
+                li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot_r, t["feature_vec"], is_live=False, is_training=True, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
                 ci = council.learn_from_trade(
-                    t["side"], tot, st, t["max_fav_r"], t["secured_be"], t["reentry_hit"],
-                    t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), is_live=False,
+                    t["side"], tot_r, st, t["max_fav_r"], t["secured_be"], t["reentry_hit"],
+                    t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), now - t["opened_at"], is_live=False,
                 )
                 relay.emit({
-                    "type": "TRADE_UPDATE", "symbol": config.SYMBOL, "side": t["side"], "stage": st,
-                    "price": round(ex, 2), "pnl_r": round(tot, 2), "strategy_name": t.get("strategy_name", t["strategy_id"]),
+                    "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
+                    "stage": st, "price": round(ex, 2), "pnl_r": round(tot_r, 2), "pnl_usd": round(tot_usd, 2), "pnl_pips": calc_pips(tot_usd),
+                    "strategy_name": t.get("strategy_name", t["strategy_id"]),
                     "note": f"🧪 تعليم سري (#{li['online_updates']}) | {ci['lessons']}", "is_training": True,
                 })
             else:
                 keep_tr.append(t)
         self.training_trades = keep_tr
 
-        # 3) Silent Shadow Arena
         ks = []
         for s in self.shadow_trades:
-            _, st, ex, tot = self._step_position(s, price, high, low, council, council_res, max_hold_min, now)
+            _, st, ex, tot_r, _ = self._step_position(s, price, high, low, council, council_res, max_hold_min, now)
             if st:
-                self._log(s, ex, "SHADOW_CLOSE", tot, 0)
-                brain.record_outcome(s["strategy_id"], s["side"], s["regime"], tot, s["feature_vec"], is_live=False, is_training=False, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
+                self._log(s, ex, "SHADOW_CLOSE", tot_r, 0)
+                brain.record_outcome(s["strategy_id"], s["side"], s["regime"], tot_r, s["feature_vec"], is_live=False, is_training=False, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
                 council.learn_from_trade(
-                    s["side"], tot, st, s["max_fav_r"], s["secured_be"], s["reentry_hit"],
-                    s["tp1_hit"], s["tp2_hit"], s.get("council_votes") or {}, s.get("hour_utc", 0), is_live=False,
+                    s["side"], tot_r, st, s["max_fav_r"], s["secured_be"], s["reentry_hit"],
+                    s["tp1_hit"], s["tp2_hit"], s.get("council_votes") or {}, s.get("hour_utc", 0), now - s["opened_at"], is_live=False,
                 )
             else:
                 ks.append(s)
         self.shadow_trades = ks
 
-    def build_report(self, brain: ApexDNABrain, council: SupremeCouncil12) -> Dict[str, Any]:
+    def build_report(self, brain: ApexDNABrain, council: SupremeCouncil16) -> Dict[str, Any]:
         with sqlite3.connect(self.db_path) as c:
             rows = c.execute("SELECT stage, pnl_r FROM trade_history WHERE day_key = ? AND is_live = 1", (utc_day(),)).fetchall()
             tr_rows = c.execute("SELECT pnl_r FROM trade_history WHERE day_key = ? AND is_live = 2", (utc_day(),)).fetchall()
-        tot = len(rows)
-        w = sum(1 for _, r in rows if r > 0.05)
-        l = sum(1 for _, r in rows if r < -0.05)
+        tot = len(rows); w = sum(1 for _, r in rows if r > 0.05); l = sum(1 for _, r in rows if r < -0.05)
         return {
             "type": "DAILY_REPORT", "total_trades": tot, "wins": w, "losses": l, "be_closes": tot - w - l,
             "win_rate": (100.0 * w / tot) if tot else 0.0, "net_r": sum(float(r) for _, r in rows),
@@ -402,7 +396,7 @@ class TradeTracker:
 def run_engine() -> None:
     feed = MarketFeed(config.DATA_TICKER)
     brain = ApexDNABrain(config.DB_PATH, config.STRATEGIES_PER_REGIME)
-    council = SupremeCouncil12(config.DB_PATH)
+    council = SupremeCouncil16(config.DB_PATH)
     tracker = TradeTracker(config.DB_PATH)
     relay = RelayBridge()
 
@@ -411,15 +405,15 @@ def run_engine() -> None:
     auto_bg_train = bool(brain.meta.get("auto_bg_train", True))
     news_guard = bool(brain.meta.get("news_guard", True))
     pace_key = str(brain.meta.get("pace_key", "FAST"))
-    cons_key = str(brain.meta.get("cons_key", "STRONG"))
+    cons_key = str(brain.meta.get("cons_key", "AUTO"))
     if pace_key not in PACE_PRESETS: pace_key = "FAST"
-    if cons_key not in CONSENSUS_LEVELS: cons_key = "STRONG"
+    if cons_key not in CONSENSUS_LEVELS: cons_key = "AUTO"
 
     last_rep = ""
-    last_vec, last_reg, last_px, last_atr = None, "MEAN_REVERT", 0.0, 6.0
+    last_vec, last_reg, last_px, last_atr = None, "MEAN_REVERT", 0.0, 5.5
     last_council: Optional[Dict[str, Any]] = None
 
-    print(f"🏛️ APEX-DNA v18.0 Supreme 12-Expert Council LIVE | {config.SYMBOL} | Consensus={CONSENSUS_LEVELS[cons_key]['pct']}%", flush=True)
+    print(f"🏛️ APEX-DNA v19.0 Supreme 16-Expert Council LIVE | {config.SYMBOL} | Pace={pace_key} | Cons={cons_key}", flush=True)
 
     while True:
         try:
@@ -434,7 +428,6 @@ def run_engine() -> None:
             for cmd in relay.poll_commands():
                 act = str(cmd.get("action", "")).upper()
                 rcid = cmd.get("chat_id")
-
                 if act == "FORCE_EVOLVE":
                     res = brain.force_learn_all_regimes()
                     born_txt = "\n".join(f"  • <code>{b}</code>" for b in res["born"]) or "  • لا يوجد"
@@ -447,8 +440,8 @@ def run_engine() -> None:
                         relay.emit({"type": "LAB_REPORT", "chat_id": rcid, "text": "⏳ بانتظار أول شمعة حية."})
                     else:
                         plan = brain.force_training_plan(last_vec, last_reg, last_px, last_atr, act.replace("FORCE_TRAIN_", ""), council, last_council)
-                        tracker.open_training(plan)
-                        relay.emit({"type": "SIGNAL_OPEN", "symbol": config.SYMBOL, "is_training": True, "daily_index": tracker.today_training_count(), "daily_cap": config.MAX_TRAINING_TRADES, "chat_id": rcid, **{k: v for k, v in plan.items() if k != "feature_vec"}})
+                        t_tr = tracker.open_training(plan)
+                        relay.emit({"type": "SIGNAL_OPEN", "trade_uid": t_tr["trade_uid"], "symbol": config.SYMBOL, "is_training": True, "daily_index": tracker.today_training_count(), "daily_cap": config.MAX_TRAINING_TRADES, "chat_id": rcid, **{k: v for k, v in plan.items() if k != "feature_vec"}})
                 elif act == "TOGGLE_STEALTH":
                     stealth_mode = not stealth_mode; brain.meta["stealth_mode"] = stealth_mode; brain._save_meta()
                     relay.emit({"type": "LAB_REPORT", "chat_id": rcid, "text": f"🕵️ <b>التعليم السري:</b> {'مفعّل' if stealth_mode else 'متوقف'}"})
@@ -470,7 +463,7 @@ def run_engine() -> None:
                     ck = act.replace("SET_CONS_", "")
                     if ck in CONSENSUS_LEVELS:
                         cons_key = ck; brain.meta["cons_key"] = cons_key; brain._save_meta()
-                        relay.emit({"type": "LAB_REPORT", "chat_id": rcid, "text": f"🗳️ <b>تم ضبط نسبة إجماع الخبراء الـ 12 إلى:</b> {CONSENSUS_LEVELS[cons_key]['label']}"})
+                        relay.emit({"type": "LAB_REPORT", "chat_id": rcid, "text": f"🗳️ <b>تم ضبط إجماع الخبراء الـ 16 إلى:</b> {CONSENSUS_LEVELS[cons_key]['label']}"})
                 elif act == "FORCE_SECURE_LIVE":
                     relay.emit({"type": "LAB_REPORT", "chat_id": rcid, "text": tracker.manual_secure_live(last_px, relay)})
                 elif act == "FORCE_BOOK_LIVE":
@@ -492,17 +485,22 @@ def run_engine() -> None:
             if m1 is None or m5 is None or last_vec is None or last_council is None:
                 time.sleep(config.SCAN_INTERVAL_SEC); continue
 
+            cnt = tracker.today_live_count()
+            eff_cons_pct = (
+                brain.compute_auto_consensus_pct(cnt, preset["min"], preset["max"])
+                if cons_key == "AUTO"
+                else float(cons_cfg["pct"])
+            )
+
             if last_council.get("veto"):
                 print(f"[NEWS_VETO] {last_council.get('veto_reason')}", flush=True)
             else:
-                cnt = tracker.today_live_count()
                 thr = brain.compute_dynamic_threshold(cnt, preset["min"], preset["max"], preset["base"], config.MIN_CONFIDENCE_THR, config.MAX_CONFIDENCE_THR)
                 dec, sh = brain.evaluate(
                     last_vec, last_reg, last_px, last_atr, thr, council, last_council,
-                    min_consensus_pct=float(cons_cfg["pct"]), loss_veto_sim=config.LOSS_VETO_SIMILARITY, quality_gate=quality_gate,
+                    min_consensus_pct=eff_cons_pct, loss_veto_sim=config.LOSS_VETO_SIMILARITY, quality_gate=quality_gate,
                 )
-                for sp in sh:
-                    tracker.open_shadow(sp)
+                for sp in sh: tracker.open_shadow(sp)
 
                 if auto_bg_train and len(tracker.training_trades) < 2 and sh:
                     cand = sh[0]
@@ -512,9 +510,13 @@ def run_engine() -> None:
                 if dec is not None and len(tracker.live_trades) == 0 and cnt < preset["cap"] and (time.time() - tracker.last_close_ts) >= preset["cool"]:
                     idx = cnt + 1
                     dec["is_training"] = stealth_mode
-                    tracker.open_live(dec, idx)
-                    relay.emit({"type": "SIGNAL_OPEN", "symbol": config.SYMBOL, "is_training": stealth_mode, "daily_index": idx, "daily_cap": preset["max"], **{k: v for k, v in dec.items() if k != "feature_vec"}})
-                    print(f"[OPEN #{idx}] {dec['side']} @ {dec['entry']} SL={dec['sl']} TP1={dec['tp1']} | Consensus={dec['council_agree_pct']}% ({dec['elapsed_ms']}ms)", flush=True)
+                    t_open = tracker.open_live(dec, idx)
+                    relay.emit({
+                        "type": "SIGNAL_OPEN", "trade_uid": t_open["trade_uid"], "symbol": config.SYMBOL,
+                        "is_training": stealth_mode, "daily_index": idx, "daily_cap": preset["max"],
+                        **{k: v for k, v in dec.items() if k != "feature_vec"},
+                    })
+                    print(f"[OPEN #{idx}] {dec['side']} @ {dec['entry']} SL={dec['sl']} TP1={dec['tp1']} | Cons={dec['council_agree_pct']}% (req {eff_cons_pct}%) | {dec['elapsed_ms']}ms", flush=True)
 
             active_info = "لا توجد صفقة مفتوحة"
             if tracker.live_trades:
@@ -533,7 +535,7 @@ def run_engine() -> None:
                 "stealth_mode": stealth_mode, "auto_bg_train": auto_bg_train,
                 "quality_gate": quality_gate, "news_guard": news_guard,
                 "pace_key": pace_key, "pace_label": preset["label"],
-                "cons_key": cons_key, "cons_label": cons_cfg["label"],
+                "cons_key": cons_key, "cons_label": f"{cons_cfg['label']} (حالياً ≥{eff_cons_pct:.0f}%)",
                 "council_live": f"{last_council.get('side') or 'محايد'} ({last_council.get('agree_pct', 0):.0f}% | {last_council.get('elapsed_ms', 0)}ms)",
                 "best_strategy": brain.best_strategy_summary(),
             })
