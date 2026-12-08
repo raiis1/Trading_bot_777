@@ -209,6 +209,11 @@ class TradeTracker:
         if fav_r > t["max_fav_r"]: t["max_fav_r"] = round(fav_r, 3)
 
         mgmt = council.evaluate_live_management(t, price, council_res)
+        cur_mv = ((price - t["entry"]) if t["side"] == "BUY" else (t["entry"] - price))
+        near_tp1 = abs(t["tp1"] - t["entry"]) * 0.72
+        retrace = ((not t.get("tp1_hit")) and (not t.get("dyn_booked")) and (fav_usd >= max(near_tp1, 20.0)) and (cur_mv >= 15.0) and ((fav_usd - cur_mv) >= 5.0))
+        if (not t.get("secured_be")) and ((fav_r >= (30.0 / rk)) or (fav_usd >= 30.0)):
+            mgmt["dynamic_secure"] = True
 
         # 1) Smart Voted Re-entry
         if not t["reentry_hit"] and not t["reentry_vetoed"] and not t["tp1_hit"] and not t["secured_be"]:
@@ -252,10 +257,10 @@ class TradeTracker:
                 new_sl = round(t["entry"] + lock_usd, 2) if ib else round(t["entry"] - lock_usd, 2)
                 t["sl"] = new_sl
                 mv_u = self._price_move_usd(t, price)
-                updates.append(("EARLY_SECURE", round(price, 2), round(fav_r, 2), mv_u, {"new_sl": new_sl}, f"🛡️ تصويت المجلس بالتأمين — نقل الستوب إلى <code>{new_sl}</code> (+${lock_usd:.2f})"))
+                updates.append(("EARLY_SECURE", round(price, 2), round(fav_r, 2), mv_u, {"new_sl": new_sl}, f"🛡️ تم تأمين الصفقة بعد وصولها +300 نقطة — نقل الستوب إلى <code>{new_sl}</code>"))
 
             # 6) Dynamic Early Partial Profit Booking
-            if mgmt["dynamic_book"] and not t["dyn_booked"] and t["rem"] > 0.45:
+            if (mgmt["dynamic_book"] or retrace) and not t["dyn_booked"] and t["rem"] > 0.35:
                 t["dyn_booked"] = True; t["secured_be"] = True
                 bf = round(t["rem"] * 0.40, 2); mv_u = max(self._price_move_usd(t, price), 0.0)
                 t["realized_r"] += bf * (mv_u / rk); t["realized_usd"] += bf * mv_u
