@@ -1,5 +1,5 @@
 """
-APEX-DNA v17.0 — المختبر التطوري العربي للذكاء التداولي (معاير لمسافات الذهب الحقيقية)
+APEX-DNA v18.0 — المختبر التطوري العربي المدمج مع المجلس الأعلى للخبراء الـ 12
 """
 
 import json
@@ -23,21 +23,18 @@ REGIME_AR = {
     "BREAKOUT_SQUEEZE": "انفجار سعري",
     "HIGH_VOL_SCALP": "تذبذب سريع",
 }
-
 LOGIC_AR = {
     "LINEAR_MOMENTUM": "قناص الزخم",
     "MEAN_REVERSION": "صائد الارتداد",
     "SQUEEZE_BREAKOUT": "كاسر الضغط",
     "HYBRID_CONFLUENCE": "العقل الهجين",
 }
-
 AR_ROOTS = {
     "LINEAR_MOMENTUM": ("قناص_الزخم", "سهم_الاتجاه", "نمر_الزخم", "شعاع_المسار"),
     "MEAN_REVERSION": ("صائد_الارتداد", "ميزان_السعر", "ارتداد_ذكي", "مرآة_السوق"),
     "SQUEEZE_BREAKOUT": ("كاسر_الضغط", "برق_الاختراق", "شرارة_الانفجار", "مفجر_القناة"),
     "HYBRID_CONFLUENCE": ("العقل_الهجين", "نخبة_الذهب", "صقر_السيولة", "راصد_القمة"),
 }
-
 AR_CODES = "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ"
 
 
@@ -89,8 +86,7 @@ def extract_features_and_regime(
     f3, f4 = (e5f[-1] - e5s[-1]) / a5, (c5[-1] - e5f[-1]) / a5
 
     w20 = c[-20:]
-    bm = float(np.mean(w20))
-    bs = float(max(np.std(w20), 0.15))
+    bm, bs = float(np.mean(w20)), float(max(np.std(w20), 0.15))
     f5 = (px - bm) / (2.0 * bs)
     bw = (4.0 * bs) / max(atr * 4.0, 0.5)
     f6 = bw - 1.0
@@ -117,26 +113,11 @@ def extract_features_and_regime(
     f15 = clv * min(float(v[-1] / max(np.mean(v[-20:]), 1.0)), 2.5)
 
     vec = np.clip(
-        np.nan_to_num(
-            np.array([f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15], dtype=np.float64),
-            nan=0.0,
-            posinf=3.0,
-            neginf=-3.0,
-        ),
-        -3.0,
-        3.0,
+        np.nan_to_num(np.array([f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15], dtype=np.float64), nan=0.0, posinf=3.0, neginf=-3.0),
+        -3.0, 3.0,
     )
     ts = abs(f1) + 0.7 * abs(f3)
-    if vol_r >= 1.38:
-        reg = "HIGH_VOL_SCALP"
-    elif bw < 0.72:
-        reg = "BREAKOUT_SQUEEZE"
-    elif ts >= 1.15:
-        reg = "TREND_IMPULSE"
-    else:
-        reg = "MEAN_REVERT"
-
-    # Realistic Gold ATR blending 1m & 5m so SL/TP are never too tight!
+    reg = "HIGH_VOL_SCALP" if vol_r >= 1.38 else ("BREAKOUT_SQUEEZE" if bw < 0.72 else ("TREND_IMPULSE" if ts >= 1.15 else "MEAN_REVERT"))
     eff_atr = float(max(atr * 2.5, a5 * 1.40))
     return vec, reg, px, eff_atr
 
@@ -207,13 +188,8 @@ class ApexDNABrain:
         self.win_memory: List[np.ndarray] = []
         self.loss_memory: List[np.ndarray] = []
         self.meta: Dict[str, Any] = {
-            "generation": 1,
-            "invented_count": 0,
-            "vetoed_count": 0,
-            "closes_since_evolve": 0,
-            "online_updates": 0,
-            "forced_trains": 0,
-            "training_trades_done": 0,
+            "generation": 1, "invented_count": 0, "vetoed_count": 0,
+            "closes_since_evolve": 0, "online_updates": 0, "forced_trains": 0, "training_trades_done": 0,
         }
         self._init_db()
         self._load_state()
@@ -225,18 +201,13 @@ class ApexDNABrain:
     def _init_db(self) -> None:
         with self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS genomes (genome_id TEXT PRIMARY KEY, regime TEXT, payload TEXT)")
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS experience_memory ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, ts_utc TEXT, regime TEXT, outcome TEXT, pnl_r REAL, vec_json TEXT)"
-            )
+            c.execute("CREATE TABLE IF NOT EXISTS experience_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, ts_utc TEXT, regime TEXT, outcome TEXT, pnl_r REAL, vec_json TEXT)")
             c.execute("CREATE TABLE IF NOT EXISTS brain_meta (k TEXT PRIMARY KEY, v TEXT)")
 
     def _make_arabic_name(self, logic_type: str, gen: int) -> str:
-        roots = AR_ROOTS.get(logic_type, ("استراتيجية_ذكية",))
-        root = str(self.rng.choice(roots))
+        root = str(self.rng.choice(AR_ROOTS.get(logic_type, ("استراتيجية_ذكية",))))
         ch = AR_CODES[int(self.rng.integers(0, len(AR_CODES)))]
-        num = int(self.rng.integers(1, 99))
-        return f"{root}_ج{gen}_{ch}{num}"
+        return f"{root}_ج{gen}_{ch}{int(self.rng.integers(1, 99))}"
 
     def _load_state(self) -> None:
         with self._conn() as c:
@@ -275,40 +246,21 @@ class ApexDNABrain:
     def _new_seed_genome(self, regime: str, logic_type: Optional[str] = None, origin: str = "تأسيس") -> StrategyGenome:
         gen = int(self.meta.get("generation", 1))
         if logic_type is None:
-            pref = {
-                "TREND_IMPULSE": ("LINEAR_MOMENTUM", "HYBRID_CONFLUENCE"),
-                "MEAN_REVERT": ("MEAN_REVERSION", "HYBRID_CONFLUENCE"),
-                "BREAKOUT_SQUEEZE": ("SQUEEZE_BREAKOUT", "LINEAR_MOMENTUM"),
-                "HIGH_VOL_SCALP": ("HYBRID_CONFLUENCE", "SQUEEZE_BREAKOUT"),
-            }[regime]
+            pref = {"TREND_IMPULSE": ("LINEAR_MOMENTUM", "HYBRID_CONFLUENCE"), "MEAN_REVERT": ("MEAN_REVERSION", "HYBRID_CONFLUENCE"), "BREAKOUT_SQUEEZE": ("SQUEEZE_BREAKOUT", "LINEAR_MOMENTUM"), "HIGH_VOL_SCALP": ("HYBRID_CONFLUENCE", "SQUEEZE_BREAKOUT")}[regime]
             logic_type = str(self.rng.choice(pref))
-
         w = self.rng.normal(0.0, 0.65, size=N_FEATURES)
-        if logic_type == "LINEAR_MOMENTUM":
-            w[[0, 1, 2, 3, 10, 11]] += 0.65
-        elif logic_type == "MEAN_REVERSION":
-            w[[5, 7, 9, 14]] -= 0.70
-            w[[8, 12]] += 0.60
-        elif logic_type == "SQUEEZE_BREAKOUT":
-            w[[11, 13, 15, 3]] += 0.70
-        else:
-            w[[0, 3, 8, 11, 12]] += 0.55
-
+        if logic_type == "LINEAR_MOMENTUM": w[[0, 1, 2, 3, 10, 11]] += 0.65
+        elif logic_type == "MEAN_REVERSION": w[[5, 7, 9, 14]] -= 0.70; w[[8, 12]] += 0.60
+        elif logic_type == "SQUEEZE_BREAKOUT": w[[11, 13, 15, 3]] += 0.70
+        else: w[[0, 3, 8, 11, 12]] += 0.55
         mask = np.zeros(N_FEATURES, dtype=int)
         mask[self.rng.choice(N_FEATURES, size=int(self.rng.integers(8, 14)), replace=False)] = 1
-
         sl = round(float(self.rng.uniform(0.95, 1.35)), 2)
         t1 = round(float(self.rng.uniform(0.85, 1.15)), 2)
         t2 = round(float(t1 + self.rng.uniform(0.55, 0.85)), 2)
         t3 = round(float(t2 + self.rng.uniform(0.65, 1.05)), 2)
         re = round(float(self.rng.uniform(0.42, 0.56)), 2)
-
-        gid = f"APX17_{regime[:2]}G{gen}_{uuid.uuid4().hex[:5].upper()}"
-        ar_name = self._make_arabic_name(logic_type, gen)
-        return StrategyGenome(
-            gid, regime, logic_type, gen, np.round(np.clip(w, -2.5, 2.5), 4).tolist(),
-            mask.tolist(), sl, t1, t2, t3, re, origin=origin, arabic_name=ar_name,
-        )
+        return StrategyGenome(f"APX18_{regime[:2]}G{gen}_{uuid.uuid4().hex[:5].upper()}", regime, logic_type, gen, np.round(np.clip(w, -2.5, 2.5), 4).tolist(), mask.tolist(), sl, t1, t2, t3, re, origin=origin, arabic_name=self._make_arabic_name(logic_type, gen))
 
     def _ensure_population(self) -> None:
         for reg in REGIMES:
@@ -319,13 +271,9 @@ class ApexDNABrain:
                 self._save_genome(g)
                 ex.append(g)
 
-    def compute_dynamic_threshold(
-        self, today_trades: int, target_min: int, target_max: int, base_thr: float, min_thr: float, max_thr: float, utc_hour: Optional[float] = None
-    ) -> float:
-        if utc_hour is None:
-            now = datetime.now(timezone.utc)
-            utc_hour = now.hour + now.minute / 60.0
-        exp_now = 0.5 * (target_min + target_max) * (max(utc_hour, 0.5) / 24.0)
+    def compute_dynamic_threshold(self, today_trades: int, target_min: int, target_max: int, base_thr: float, min_thr: float, max_thr: float) -> float:
+        now = datetime.now(timezone.utc)
+        exp_now = 0.5 * (target_min + target_max) * (max(now.hour + now.minute / 60.0, 0.5) / 24.0)
         return float(np.clip(base_thr - 0.025 * (exp_now - today_trades), min_thr, max_thr))
 
     def is_vetoed_by_loss_memory(self, x: np.ndarray, side: str, sim_thr: float) -> bool:
@@ -353,10 +301,13 @@ class ApexDNABrain:
         price: float,
         eff_atr: float,
         threshold: float,
+        council_obj: Any,
+        council_res: Dict[str, Any],
+        min_consensus_pct: float = 70.0,
         loss_veto_sim: float = 0.94,
-        quality_gate: bool = False,
-        council: Optional[Dict[str, Any]] = None,
+        quality_gate: bool = True,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Requires HIGH SUPERMAJORITY CONSENSUS from the 12-Expert Council + Evolutionary Brain alignment."""
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if not pool:
             self._ensure_population()
@@ -367,32 +318,26 @@ class ApexDNABrain:
             s = g.score_features(x)
             ranked.append((g.thompson_sample(self.rng), s, g))
             if abs(s) >= max(threshold * 0.85, 0.05):
-                shadows.append(self.build_plan(g, "BUY" if s > 0 else "SELL", abs(s), price, eff_atr, regime, x, council))
+                shadows.append(self.build_plan(g, "BUY" if s > 0 else "SELL", abs(s), price, eff_atr, regime, x, council_obj, council_res))
 
         ranked.sort(key=lambda t: t[0], reverse=True)
         top = ranked[:3]
         ens = sum(w * s for w, s, _ in top) / (sum(w for w, _, _ in top) + 1e-9)
 
-        # Fuse evolutionary brain score (55%) + 7-Agent Council consensus (45%)
-        council_score = float((council or {}).get("score", 0.0))
-        blended = 0.55 * ens + 0.45 * council_score if council else ens
+        c_side = council_res.get("side")
+        c_pct = float(council_res.get("agree_pct", 0.0))
+        c_score = float(council_res.get("score", 0.0))
 
-        bv = sum(1 for _, s, _ in top if s > threshold * 0.50)
-        sv = sum(1 for _, s, _ in top if s < -threshold * 0.50)
-        c_side = (council or {}).get("side")
-        c_agree = int((council or {}).get("agree_count", 0))
-
-        side = None
-        if blended >= threshold and (bv >= 2 or c_side == "BUY"):
-            side = "BUY"
-        elif blended <= -threshold and (sv >= 2 or c_side == "SELL"):
-            side = "SELL"
-
-        # Prevent trading directly against strong Council majority (4+ experts)
-        if side is not None and c_side is not None and c_side != side and c_agree >= 4:
+        # STRICT SUPERMAJORITY VOTING GATE: Council must agree on ONE side with >= min_consensus_pct!
+        if c_side is None or c_pct < min_consensus_pct:
             return None, shadows
 
-        if side is None or self.is_vetoed_by_loss_memory(x, side, loss_veto_sim):
+        # Brain must not strongly contradict the 12-Expert Council
+        if (c_side == "BUY" and ens < -threshold * 0.9) or (c_side == "SELL" and ens > threshold * 0.9):
+            return None, shadows
+
+        blended_conf = abs(0.45 * ens + 0.55 * c_score)
+        if self.is_vetoed_by_loss_memory(x, c_side, loss_veto_sim):
             return None, shadows
 
         lead = top[0][2]
@@ -401,10 +346,10 @@ class ApexDNABrain:
             if proven:
                 lead = proven[0]
 
-        return self.build_plan(lead, side, abs(blended), price, eff_atr, regime, x, council), shadows
+        return self.build_plan(lead, c_side, blended_conf, price, eff_atr, regime, x, council_obj, council_res), shadows
 
     def force_training_plan(
-        self, x: np.ndarray, regime: str, price: float, eff_atr: float, forced_side: str = "AUTO", council: Optional[Dict[str, Any]] = None
+        self, x: np.ndarray, regime: str, price: float, eff_atr: float, forced_side: str, council_obj: Any, council_res: Dict[str, Any]
     ) -> Dict[str, Any]:
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if not pool:
@@ -413,48 +358,23 @@ class ApexDNABrain:
         pool.sort(key=lambda g: (g.trades, -(g.alpha / (g.alpha + g.beta))))
         chosen = pool[0]
         score = chosen.score_features(x)
-        c_side = (council or {}).get("side")
-        if forced_side.upper() in ("BUY", "SELL"):
-            side = forced_side.upper()
-        elif c_side in ("BUY", "SELL"):
-            side = c_side
-        else:
-            side = "BUY" if score >= 0 else "SELL"
-        plan = self.build_plan(chosen, side, max(abs(score), 0.35), price, eff_atr, regime, x, council)
+        c_side = council_res.get("side")
+        side = forced_side.upper() if forced_side.upper() in ("BUY", "SELL") else (c_side if c_side in ("BUY", "SELL") else ("BUY" if score >= 0 else "SELL"))
+        plan = self.build_plan(chosen, side, max(abs(score), 0.40), price, eff_atr, regime, x, council_obj, council_res)
         plan["is_training"] = True
         plan["forced"] = True
         return plan
 
     @staticmethod
     def build_plan(
-        g: StrategyGenome,
-        side: str,
-        conf: float,
-        px: float,
-        eff_atr: float,
-        regime: str,
-        x: np.ndarray,
-        council: Optional[Dict[str, Any]] = None,
+        g: StrategyGenome, side: str, conf: float, px: float, eff_atr: float, regime: str, x: np.ndarray, council_obj: Any, council_res: Dict[str, Any]
     ) -> Dict[str, Any]:
-        # Calibrated Gold distances (never tight!)
-        min_sl = float(os.getenv("MIN_SL_USD", "5.0"))
-        max_sl = float(os.getenv("MAX_SL_USD", "9.5"))
-        sld = max(min_sl, min(g.sl_atr * eff_atr, max_sl))
-        red = max(2.2, min(max(g.reentry_atr, 0.45) * sld, sld * 0.60))
-
-        tp1_d = max(sld * max(g.tp1_rr, 0.85), 4.5)
-        tp2_d = max(sld * max(g.tp2_rr, 1.45), tp1_d + 3.2)
-        tp3_d = max(sld * max(g.tp3_rr, 2.20), tp2_d + 4.2)
-
-        agree_bonus = 0.03 * int((council or {}).get("agree_count", 0))
-        cal_conf = round(min(0.97, max(0.64, 0.56 + conf * 0.75 + agree_bonus)), 3)
-
-        sgn = 1.0 if side == "BUY" else -1.0
-        pol = (council or {}).get("policy") or {}
-        votes_map = {
-            aid: round(float(rep.get("vote", 0.0)), 3)
-            for aid, rep in ((council or {}).get("reports") or {}).items()
-        }
+        # Levels voted by the 12-Expert Council!
+        lvls = council_obj.vote_trade_levels(side, px, eff_atr, g.sl_atr, (g.tp1_rr, g.tp2_rr, g.tp3_rr), council_res)
+        pol = council_res.get("policy") or {}
+        c_pct = float(council_res.get("agree_pct", 70.0))
+        cal_conf = round(min(0.98, max(0.65, 0.35 + 0.55 * (c_pct / 100.0) + 0.15 * min(conf, 1.0))), 3)
+        votes_map = {aid: round(float(rep.get("vote", 0.0)), 3) for aid, rep in (council_res.get("reports") or {}).items()}
 
         return {
             "strategy_id": g.genome_id,
@@ -465,19 +385,16 @@ class ApexDNABrain:
             "regime": regime,
             "regime_ar": ar_regime(regime),
             "side": side,
-            "entry": round(px, 2),
-            "reentry": round(px - sgn * red, 2),
-            "sl": round(px - sgn * sld, 2),
-            "tp1": round(px + sgn * tp1_d, 2),
-            "tp2": round(px + sgn * tp2_d, 2),
-            "tp3": round(px + sgn * tp3_d, 2),
+            **lvls,
             "confidence": cal_conf,
             "feature_vec": x.tolist(),
-            "council_agree": int((council or {}).get("agree_count", 0)),
-            "council_total": int((council or {}).get("total_voters", 6)),
-            "council_summary": list((council or {}).get("summary_lines") or []),
+            "council_agree_pct": round(c_pct, 1),
+            "council_agree": int(council_res.get("agree_count", 0)),
+            "council_active": int(council_res.get("active_voters", 8)),
+            "council_summary": list(council_res.get("summary_lines") or []),
             "council_votes": votes_map,
-            "hour_utc": int((council or {}).get("hour_utc", datetime.now(timezone.utc).hour)),
+            "elapsed_ms": council_res.get("elapsed_ms", 0.0),
+            "hour_utc": int(council_res.get("hour_utc", datetime.now(timezone.utc).hour)),
             "early_be_r": float(pol.get("early_be_r", 0.55)),
             "be_lock_usd": float(pol.get("be_lock_usd", 0.65)),
             "tp1_book_pct": float(pol.get("tp1_book_pct", 0.50)),
@@ -486,16 +403,8 @@ class ApexDNABrain:
         }
 
     def record_outcome(
-        self,
-        genome_id: str,
-        side: str,
-        regime: str,
-        pnl_r: float,
-        feature_vec: List[float],
-        is_live: bool = True,
-        is_training: bool = False,
-        evolve_every: int = 3,
-        learn_rate: float = 0.14,
+        self, genome_id: str, side: str, regime: str, pnl_r: float, feature_vec: List[float],
+        is_live: bool = True, is_training: bool = False, evolve_every: int = 3, learn_rate: float = 0.14
     ) -> Dict[str, Any]:
         g = self.genomes.get(genome_id)
         wt = 1.0 if (is_live or is_training) else 0.45
@@ -512,93 +421,60 @@ class ApexDNABrain:
             wa = np.clip(np.array(g.weights) + step * unit * np.array(g.mask), -2.5, 2.5)
             g.weights = np.round(wa, 4).tolist()
             if out == "WIN":
-                g.wins += 1
-                g.consec_losses = 0
+                g.wins += 1; g.consec_losses = 0
                 g.alpha = round(g.alpha + wt * min(1.8, 0.85 + pnl_r * 0.5), 4)
-                g.tp2_rr = round(float(np.clip(g.tp2_rr + 0.02 * wt, g.tp1_rr + 0.40, 2.4)), 2)
             elif out == "LOSS":
-                g.losses += 1
-                g.consec_losses += 1
+                g.losses += 1; g.consec_losses += 1
                 g.beta = round(g.beta + wt * 1.25, 4)
-                g.sl_atr = round(float(np.clip(g.sl_atr + 0.03 * wt, 0.85, 1.60)), 2)
             else:
-                g.consec_losses = 0
-                g.alpha = round(g.alpha + 0.25 * wt, 4)
+                g.consec_losses = 0; g.alpha = round(g.alpha + 0.25 * wt, 4)
             self._save_genome(g)
 
-        if out == "WIN":
-            self.win_memory = (self.win_memory + [signed])[-250:]
-        elif out == "LOSS":
-            self.loss_memory = (self.loss_memory + [signed])[-250:]
-
+        if out == "WIN": self.win_memory = (self.win_memory + [signed])[-250:]
+        elif out == "LOSS": self.loss_memory = (self.loss_memory + [signed])[-250:]
         with self._conn() as c:
-            c.execute(
-                "INSERT INTO experience_memory (ts_utc, regime, outcome, pnl_r, vec_json) VALUES (?,?,?,?,?)",
-                (datetime.now(timezone.utc).isoformat(), regime, out, float(pnl_r), json.dumps(signed.tolist())),
-            )
+            c.execute("INSERT INTO experience_memory (ts_utc, regime, outcome, pnl_r, vec_json) VALUES (?,?,?,?,?)", (datetime.now(timezone.utc).isoformat(), regime, out, float(pnl_r), json.dumps(signed.tolist())))
 
         self.meta["online_updates"] = int(self.meta.get("online_updates", 0)) + 1
         if is_training:
             self.meta["training_trades_done"] = int(self.meta.get("training_trades_done", 0)) + 1
         self.meta["closes_since_evolve"] = int(self.meta.get("closes_since_evolve", 0)) + 1
-
         child = None
         if self.meta["closes_since_evolve"] >= evolve_every or (g is not None and g.consec_losses >= 2):
             child = self.evolve_regime(regime)
             self.meta["closes_since_evolve"] = 0
         self._save_meta()
-        return {
-            "outcome": out,
-            "online_updates": int(self.meta["online_updates"]),
-            "generation": int(self.meta.get("generation", 1)),
-            "evolved_id": child.genome_id if child else None,
-            "evolved_name": child.display_name() if child else None,
-        }
+        return {"outcome": out, "online_updates": int(self.meta["online_updates"]), "generation": int(self.meta.get("generation", 1)), "evolved_id": child.genome_id if child else None, "evolved_name": child.display_name() if child else None}
 
     def evolve_regime(self, regime: str) -> Optional[StrategyGenome]:
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if len(pool) < 3:
             self._ensure_population()
             return None
-        pool.sort(
-            key=lambda g: 0.55 * (g.alpha / max(g.alpha + g.beta, 1.0))
-            + 0.45 * (np.clip(g.expectancy(), -1.5, 2.5) / 2.0)
-            - 0.28 * max(0, g.consec_losses - 1),
-            reverse=True,
-        )
+        pool.sort(key=lambda g: 0.55 * (g.alpha / max(g.alpha + g.beta, 1.0)) + 0.45 * (np.clip(g.expectancy(), -1.5, 2.5) / 2.0) - 0.28 * max(0, g.consec_losses - 1), reverse=True)
         p1, p2, worst = pool[0], pool[1], pool[-1]
         ng = int(self.meta.get("generation", 1)) + 1
         self.meta["generation"] = ng
         self.meta["invented_count"] = int(self.meta.get("invented_count", 0)) + 1
-
         pick = self.rng.random(N_FEATURES) < 0.62
         cw = np.where(pick, p1.weights, p2.weights)
         cm = np.where(pick, p1.mask, p2.mask)
-
         if len(self.win_memory) >= 2 and len(self.loss_memory) >= 2:
             cd = np.mean(self.win_memory[-40:], axis=0) - np.mean(self.loss_memory[-40:], axis=0)
             nm = float(np.linalg.norm(cd))
             if nm > 1e-6:
                 cw = cw + 0.32 * (cd / nm)
-
         cw = np.clip(cw + self.rng.normal(0.0, 0.18, size=N_FEATURES), -2.5, 2.5)
         cm[self.rng.choice(N_FEATURES, size=2, replace=False)] ^= 1
         if int(np.sum(cm)) < 6:
             cm[self.rng.choice(N_FEATURES, size=6, replace=False)] = 1
-
         lt = p1.logic_type if self.rng.random() > 0.25 else str(self.rng.choice(LOGIC_TYPES))
         sl = round(float(np.clip(0.5 * (p1.sl_atr + p2.sl_atr) + self.rng.normal(0, 0.08), 0.90, 1.50)), 2)
         t1 = round(float(np.clip(0.5 * (p1.tp1_rr + p2.tp1_rr) + self.rng.normal(0, 0.06), 0.85, 1.25)), 2)
         t2 = round(float(np.clip(t1 + self.rng.uniform(0.55, 0.85), t1 + 0.45, 2.3)), 2)
         t3 = round(float(np.clip(t2 + self.rng.uniform(0.65, 1.05), t2 + 0.55, 3.2)), 2)
         re = round(float(np.clip(0.5 * (p1.reentry_atr + p2.reentry_atr) + self.rng.normal(0, 0.04), 0.40, 0.58)), 2)
-
-        gid = f"APX17_{regime[:2]}G{ng}_{uuid.uuid4().hex[:5].upper()}"
-        ar_name = self._make_arabic_name(lt, ng)
-        ch = StrategyGenome(
-            gid, regime, lt, ng, np.round(cw, 4).tolist(), cm.astype(int).tolist(),
-            sl, t1, t2, t3, re, origin=f"تطور({p1.display_name()} × {p2.display_name()})", arabic_name=ar_name,
-        )
+        ch = StrategyGenome(f"APX18_{regime[:2]}G{ng}_{uuid.uuid4().hex[:5].upper()}", regime, lt, ng, np.round(cw, 4).tolist(), cm.astype(int).tolist(), sl, t1, t2, t3, re, origin=f"تطور({p1.display_name()} × {p2.display_name()})", arabic_name=self._make_arabic_name(lt, ng))
         self._delete_genome(worst.genome_id)
         self.genomes[ch.genome_id] = ch
         self._save_genome(ch)
@@ -606,47 +482,29 @@ class ApexDNABrain:
 
     def force_learn_all_regimes(self) -> Dict[str, Any]:
         replay = self.deep_replay_train(epochs=3)
-        born = []
-        for reg in REGIMES:
-            ch = self.evolve_regime(reg)
-            if ch:
-                born.append(f"{ch.display_name()} ({ar_regime(reg)})")
+        born = [f"{ch.display_name()} ({ar_regime(reg)})" for reg in REGIMES for ch in [self.evolve_regime(reg)] if ch]
         self.meta["forced_trains"] = int(self.meta.get("forced_trains", 0)) + 1
         self._save_meta()
-        return {
-            "generation": int(self.meta.get("generation", 1)),
-            "born": born,
-            "replayed_samples": replay["samples"],
-            "genomes_tuned": replay["genomes_tuned"],
-            "forced_trains": int(self.meta["forced_trains"]),
-        }
+        return {"generation": int(self.meta.get("generation", 1)), "born": born, "replayed_samples": replay["samples"], "genomes_tuned": replay["genomes_tuned"]}
 
     def deep_replay_train(self, epochs: int = 5, lr: float = 0.06) -> Dict[str, Any]:
         with self._conn() as c:
-            rows = c.execute(
-                "SELECT regime, outcome, pnl_r, vec_json FROM experience_memory ORDER BY id DESC LIMIT 120"
-            ).fetchall()
+            rows = c.execute("SELECT regime, outcome, pnl_r, vec_json FROM experience_memory ORDER BY id DESC LIMIT 120").fetchall()
         if not rows:
             return {"samples": 0, "genomes_tuned": 0}
-
         tuned = set()
         for _ in range(epochs):
-            for reg, out, pnl_r, vj in rows:
+            for reg, _, pnl_r, vj in rows:
                 vec = np.array(json.loads(vj), dtype=np.float64)
                 nm = float(np.linalg.norm(vec))
                 if nm < 1e-6:
                     continue
-                unit = vec / nm
-                reward = float(np.clip(pnl_r, -1.2, 1.5))
+                unit, reward = vec / nm, float(np.clip(pnl_r, -1.2, 1.5))
                 for g in self.genomes.values():
                     if g.regime != reg:
                         continue
-                    wa = np.array(g.weights, dtype=np.float64)
-                    ma = np.array(g.mask, dtype=np.float64)
-                    wa = np.clip(wa + (lr * 0.25 * reward) * unit * ma, -2.5, 2.5)
-                    g.weights = np.round(wa, 4).tolist()
+                    g.weights = np.round(np.clip(np.array(g.weights) + (lr * 0.25 * reward) * unit * np.array(g.mask), -2.5, 2.5), 4).tolist()
                     tuned.add(g.genome_id)
-
         for gid in tuned:
             self._save_genome(self.genomes[gid])
         self.meta["online_updates"] = int(self.meta.get("online_updates", 0)) + len(rows)
@@ -662,27 +520,9 @@ class ApexDNABrain:
         return cnt
 
     def top_strategies(self, limit: int = 6) -> List[Dict[str, Any]]:
-        ranked = sorted(
-            self.genomes.values(),
-            key=lambda g: (g.total_r, g.alpha / (g.alpha + g.beta)),
-            reverse=True,
-        )[:limit]
-        return [
-            {
-                "name": g.display_name(),
-                "regime_ar": ar_regime(g.regime),
-                "logic_ar": ar_logic(g.logic_type),
-                "gen": g.generation,
-                "trades": g.trades,
-                "win_rate": round(g.win_rate(), 1),
-                "total_r": round(g.total_r, 2),
-            }
-            for g in ranked
-        ]
+        ranked = sorted(self.genomes.values(), key=lambda g: (g.total_r, g.alpha / (g.alpha + g.beta)), reverse=True)[:limit]
+        return [{"name": g.display_name(), "regime_ar": ar_regime(g.regime), "logic_ar": ar_logic(g.logic_type), "gen": g.generation, "trades": g.trades, "win_rate": round(g.win_rate(), 1), "total_r": round(g.total_r, 2)} for g in ranked]
 
     def best_strategy_summary(self) -> str:
         top = self.top_strategies(1)
-        if not top:
-            return "-"
-        t = top[0]
-        return f"{t['name']} ({t['logic_ar']} | {t['total_r']:+.2f}R)"
+        return f"{top[0]['name']} ({top[0]['logic_ar']} | {top[0]['total_r']:+.2f}R)" if top else "-"
