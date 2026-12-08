@@ -1,14 +1,9 @@
 """
-APEX-DNA v16.0 — المختبر التطوري العربي للذكاء التداولي
-Features:
-  - Full Arabic naming for all regimes, strategy architectures, and invented genomes
-  - Immediate per-trade online reinforcement learning (live + hidden training trades)
-  - Forced Learning & Deep Contrastive Experience Replay on demand from Telegram
-  - Forced Training Trade generator (BUY / SELL / AUTO) — strictly unpublished
-  - Maturity Quality Gate (auto-trains new strategies silently before public publishing)
+APEX-DNA v17.0 — المختبر التطوري العربي للذكاء التداولي (معاير لمسافات الذهب الحقيقية)
 """
 
 import json
+import os
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -140,7 +135,10 @@ def extract_features_and_regime(
         reg = "TREND_IMPULSE"
     else:
         reg = "MEAN_REVERT"
-    return vec, reg, px, atr
+
+    # Realistic Gold ATR blending 1m & 5m so SL/TP are never too tight!
+    eff_atr = float(max(atr * 2.5, a5 * 1.40))
+    return vec, reg, px, eff_atr
 
 
 @dataclass
@@ -299,13 +297,13 @@ class ApexDNABrain:
         mask = np.zeros(N_FEATURES, dtype=int)
         mask[self.rng.choice(N_FEATURES, size=int(self.rng.integers(8, 14)), replace=False)] = 1
 
-        sl = round(float(self.rng.uniform(0.65, 1.05)), 2)
-        t1 = round(float(self.rng.uniform(0.75, 1.05)), 2)
-        t2 = round(float(t1 + self.rng.uniform(0.45, 0.75)), 2)
-        t3 = round(float(t2 + self.rng.uniform(0.50, 0.85)), 2)
-        re = round(float(self.rng.uniform(0.32, 0.52)), 2)
+        sl = round(float(self.rng.uniform(0.95, 1.35)), 2)
+        t1 = round(float(self.rng.uniform(0.85, 1.15)), 2)
+        t2 = round(float(t1 + self.rng.uniform(0.55, 0.85)), 2)
+        t3 = round(float(t2 + self.rng.uniform(0.65, 1.05)), 2)
+        re = round(float(self.rng.uniform(0.42, 0.56)), 2)
 
-        gid = f"APX16_{regime[:2]}G{gen}_{uuid.uuid4().hex[:5].upper()}"
+        gid = f"APX17_{regime[:2]}G{gen}_{uuid.uuid4().hex[:5].upper()}"
         ar_name = self._make_arabic_name(logic_type, gen)
         return StrategyGenome(
             gid, regime, logic_type, gen, np.round(np.clip(w, -2.5, 2.5), 4).tolist(),
@@ -349,7 +347,15 @@ class ApexDNABrain:
         return False
 
     def evaluate(
-        self, x: np.ndarray, regime: str, price: float, cur_atr: float, threshold: float, loss_veto_sim: float = 0.94, quality_gate: bool = False
+        self,
+        x: np.ndarray,
+        regime: str,
+        price: float,
+        eff_atr: float,
+        threshold: float,
+        loss_veto_sim: float = 0.94,
+        quality_gate: bool = False,
+        council: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if not pool:
@@ -361,57 +367,95 @@ class ApexDNABrain:
             s = g.score_features(x)
             ranked.append((g.thompson_sample(self.rng), s, g))
             if abs(s) >= max(threshold * 0.85, 0.05):
-                shadows.append(self.build_plan(g, "BUY" if s > 0 else "SELL", abs(s), price, cur_atr, regime, x))
+                shadows.append(self.build_plan(g, "BUY" if s > 0 else "SELL", abs(s), price, eff_atr, regime, x, council))
 
         ranked.sort(key=lambda t: t[0], reverse=True)
         top = ranked[:3]
         ens = sum(w * s for w, s, _ in top) / (sum(w for w, _, _ in top) + 1e-9)
-        bv = sum(1 for _, s, _ in top if s > threshold * 0.55)
-        sv = sum(1 for _, s, _ in top if s < -threshold * 0.55)
+
+        # Fuse evolutionary brain score (55%) + 7-Agent Council consensus (45%)
+        council_score = float((council or {}).get("score", 0.0))
+        blended = 0.55 * ens + 0.45 * council_score if council else ens
+
+        bv = sum(1 for _, s, _ in top if s > threshold * 0.50)
+        sv = sum(1 for _, s, _ in top if s < -threshold * 0.50)
+        c_side = (council or {}).get("side")
+        c_agree = int((council or {}).get("agree_count", 0))
 
         side = None
-        if ens >= threshold and (bv >= 2 or ens >= threshold * 1.30):
+        if blended >= threshold and (bv >= 2 or c_side == "BUY"):
             side = "BUY"
-        elif ens <= -threshold and (sv >= 2 or abs(ens) >= threshold * 1.30):
+        elif blended <= -threshold and (sv >= 2 or c_side == "SELL"):
             side = "SELL"
+
+        # Prevent trading directly against strong Council majority (4+ experts)
+        if side is not None and c_side is not None and c_side != side and c_agree >= 4:
+            return None, shadows
 
         if side is None or self.is_vetoed_by_loss_memory(x, side, loss_veto_sim):
             return None, shadows
 
         lead = top[0][2]
-        # Quality gate: if enabled, prefer a proven strategy in this regime for public publishing
         if quality_gate and lead.trades >= 3 and lead.total_r < -0.5:
             proven = [g for _, _, g in ranked if g.total_r >= 0.0]
             if proven:
                 lead = proven[0]
 
-        return self.build_plan(lead, side, abs(ens), price, cur_atr, regime, x), shadows
+        return self.build_plan(lead, side, abs(blended), price, eff_atr, regime, x, council), shadows
 
     def force_training_plan(
-        self, x: np.ndarray, regime: str, price: float, cur_atr: float, forced_side: str = "AUTO"
+        self, x: np.ndarray, regime: str, price: float, eff_atr: float, forced_side: str = "AUTO", council: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Creates an immediate unpublished training trade (BUY / SELL / AUTO) for active learning."""
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if not pool:
             self._ensure_population()
             pool = [g for g in self.genomes.values() if g.regime == regime]
-        # Pick the least-tested or highest-potential strategy to maximize learning gain
         pool.sort(key=lambda g: (g.trades, -(g.alpha / (g.alpha + g.beta))))
         chosen = pool[0]
         score = chosen.score_features(x)
-        side = forced_side.upper() if forced_side.upper() in ("BUY", "SELL") else ("BUY" if score >= 0 else "SELL")
-        plan = self.build_plan(chosen, side, max(abs(score), 0.55), price, cur_atr, regime, x)
+        c_side = (council or {}).get("side")
+        if forced_side.upper() in ("BUY", "SELL"):
+            side = forced_side.upper()
+        elif c_side in ("BUY", "SELL"):
+            side = c_side
+        else:
+            side = "BUY" if score >= 0 else "SELL"
+        plan = self.build_plan(chosen, side, max(abs(score), 0.35), price, eff_atr, regime, x, council)
         plan["is_training"] = True
         plan["forced"] = True
         return plan
 
     @staticmethod
     def build_plan(
-        g: StrategyGenome, side: str, conf: float, px: float, atr: float, regime: str, x: np.ndarray
+        g: StrategyGenome,
+        side: str,
+        conf: float,
+        px: float,
+        eff_atr: float,
+        regime: str,
+        x: np.ndarray,
+        council: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        sld = max(0.45, min(g.sl_atr * atr, 3.20))
-        red = max(0.20, g.reentry_atr * sld)
+        # Calibrated Gold distances (never tight!)
+        min_sl = float(os.getenv("MIN_SL_USD", "5.0"))
+        max_sl = float(os.getenv("MAX_SL_USD", "9.5"))
+        sld = max(min_sl, min(g.sl_atr * eff_atr, max_sl))
+        red = max(2.2, min(max(g.reentry_atr, 0.45) * sld, sld * 0.60))
+
+        tp1_d = max(sld * max(g.tp1_rr, 0.85), 4.5)
+        tp2_d = max(sld * max(g.tp2_rr, 1.45), tp1_d + 3.2)
+        tp3_d = max(sld * max(g.tp3_rr, 2.20), tp2_d + 4.2)
+
+        agree_bonus = 0.03 * int((council or {}).get("agree_count", 0))
+        cal_conf = round(min(0.97, max(0.64, 0.56 + conf * 0.75 + agree_bonus)), 3)
+
         sgn = 1.0 if side == "BUY" else -1.0
+        pol = (council or {}).get("policy") or {}
+        votes_map = {
+            aid: round(float(rep.get("vote", 0.0)), 3)
+            for aid, rep in ((council or {}).get("reports") or {}).items()
+        }
+
         return {
             "strategy_id": g.genome_id,
             "strategy_name": g.display_name(),
@@ -424,11 +468,21 @@ class ApexDNABrain:
             "entry": round(px, 2),
             "reentry": round(px - sgn * red, 2),
             "sl": round(px - sgn * sld, 2),
-            "tp1": round(px + sgn * sld * g.tp1_rr, 2),
-            "tp2": round(px + sgn * sld * g.tp2_rr, 2),
-            "tp3": round(px + sgn * sld * g.tp3_rr, 2),
-            "confidence": round(min(conf, 0.99), 3),
+            "tp1": round(px + sgn * tp1_d, 2),
+            "tp2": round(px + sgn * tp2_d, 2),
+            "tp3": round(px + sgn * tp3_d, 2),
+            "confidence": cal_conf,
             "feature_vec": x.tolist(),
+            "council_agree": int((council or {}).get("agree_count", 0)),
+            "council_total": int((council or {}).get("total_voters", 6)),
+            "council_summary": list((council or {}).get("summary_lines") or []),
+            "council_votes": votes_map,
+            "hour_utc": int((council or {}).get("hour_utc", datetime.now(timezone.utc).hour)),
+            "early_be_r": float(pol.get("early_be_r", 0.55)),
+            "be_lock_usd": float(pol.get("be_lock_usd", 0.65)),
+            "tp1_book_pct": float(pol.get("tp1_book_pct", 0.50)),
+            "tp2_book_pct": float(pol.get("tp2_book_pct", 0.30)),
+            "trail_dist_usd": float(pol.get("trail_dist_usd", 3.20)),
         }
 
     def record_outcome(
@@ -461,15 +515,15 @@ class ApexDNABrain:
                 g.wins += 1
                 g.consec_losses = 0
                 g.alpha = round(g.alpha + wt * min(1.8, 0.85 + pnl_r * 0.5), 4)
-                g.tp2_rr = round(float(np.clip(g.tp2_rr + 0.02 * wt, g.tp1_rr + 0.35, 2.2)), 2)
+                g.tp2_rr = round(float(np.clip(g.tp2_rr + 0.02 * wt, g.tp1_rr + 0.40, 2.4)), 2)
             elif out == "LOSS":
                 g.losses += 1
                 g.consec_losses += 1
                 g.beta = round(g.beta + wt * 1.25, 4)
-                g.sl_atr = round(float(np.clip(g.sl_atr + 0.03 * wt, 0.60, 1.30)), 2)
+                g.sl_atr = round(float(np.clip(g.sl_atr + 0.03 * wt, 0.85, 1.60)), 2)
             else:
                 g.consec_losses = 0
-                g.alpha = round(g.alpha + 0.20 * wt, 4)
+                g.alpha = round(g.alpha + 0.25 * wt, 4)
             self._save_genome(g)
 
         if out == "WIN":
@@ -533,13 +587,13 @@ class ApexDNABrain:
             cm[self.rng.choice(N_FEATURES, size=6, replace=False)] = 1
 
         lt = p1.logic_type if self.rng.random() > 0.25 else str(self.rng.choice(LOGIC_TYPES))
-        sl = round(float(np.clip(0.5 * (p1.sl_atr + p2.sl_atr) + self.rng.normal(0, 0.06), 0.60, 1.20)), 2)
-        t1 = round(float(np.clip(0.5 * (p1.tp1_rr + p2.tp1_rr) + self.rng.normal(0, 0.06), 0.70, 1.15)), 2)
-        t2 = round(float(np.clip(t1 + self.rng.uniform(0.45, 0.75), t1 + 0.35, 2.0)), 2)
-        t3 = round(float(np.clip(t2 + self.rng.uniform(0.50, 0.85), t2 + 0.45, 2.8)), 2)
-        re = round(float(np.clip(0.5 * (p1.reentry_atr + p2.reentry_atr) + self.rng.normal(0, 0.04), 0.28, 0.55)), 2)
+        sl = round(float(np.clip(0.5 * (p1.sl_atr + p2.sl_atr) + self.rng.normal(0, 0.08), 0.90, 1.50)), 2)
+        t1 = round(float(np.clip(0.5 * (p1.tp1_rr + p2.tp1_rr) + self.rng.normal(0, 0.06), 0.85, 1.25)), 2)
+        t2 = round(float(np.clip(t1 + self.rng.uniform(0.55, 0.85), t1 + 0.45, 2.3)), 2)
+        t3 = round(float(np.clip(t2 + self.rng.uniform(0.65, 1.05), t2 + 0.55, 3.2)), 2)
+        re = round(float(np.clip(0.5 * (p1.reentry_atr + p2.reentry_atr) + self.rng.normal(0, 0.04), 0.40, 0.58)), 2)
 
-        gid = f"APX16_{regime[:2]}G{ng}_{uuid.uuid4().hex[:5].upper()}"
+        gid = f"APX17_{regime[:2]}G{ng}_{uuid.uuid4().hex[:5].upper()}"
         ar_name = self._make_arabic_name(lt, ng)
         ch = StrategyGenome(
             gid, regime, lt, ng, np.round(cw, 4).tolist(), cm.astype(int).tolist(),
@@ -551,7 +605,6 @@ class ApexDNABrain:
         return ch
 
     def force_learn_all_regimes(self) -> Dict[str, Any]:
-        """Forces an immediate evolutionary synthesis across ALL 4 market regimes + replay tuning."""
         replay = self.deep_replay_train(epochs=3)
         born = []
         for reg in REGIMES:
@@ -569,7 +622,6 @@ class ApexDNABrain:
         }
 
     def deep_replay_train(self, epochs: int = 5, lr: float = 0.06) -> Dict[str, Any]:
-        """Contrastive Mini-Batch Experience Replay on stored wins & losses."""
         with self._conn() as c:
             rows = c.execute(
                 "SELECT regime, outcome, pnl_r, vec_json FROM experience_memory ORDER BY id DESC LIMIT 120"
@@ -609,7 +661,7 @@ class ApexDNABrain:
         self._save_meta()
         return cnt
 
-    def top_strategies(self, limit: int = 5) -> List[Dict[str, Any]]:
+    def top_strategies(self, limit: int = 6) -> List[Dict[str, Any]]:
         ranked = sorted(
             self.genomes.values(),
             key=lambda g: (g.total_r, g.alpha / (g.alpha + g.beta)),
