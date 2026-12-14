@@ -3130,6 +3130,25 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            # [V37_NATIVE_PUBCTRL]
+            if data == "apexui:pubctrl" or data.startswith("apexui:pubset:"):
+                if not is_admin(uid, uname):
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 هذه الصلاحية للمطور والإدارة فقط.", "show_alert": True})
+                    return
+                try:
+                    notice = ""
+                    if data.startswith("apexui:pubset:"):
+                        notice = _v37_apply_pub_action(data.split(":", 2)[2])
+                        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": notice[:180]})
+                    else:
+                        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id})
+                    t, kb = view_publish_control(notice)
+                    _edit_or_send(cid, mid, t, kb)
+                except Exception as _e37:
+                    print(f"[V37_PUBCTRL_ERR] {_e37}", flush=True)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ خطأ: {_e37}"[:180], "show_alert": True})
+                return
+
             if data.startswith("apexui:repdest:") and is_admin(uid, uname):
                 _, _, period, dest = data.split(":")
                 if period in ("daily", "weekly", "monthly") and dest in ("vip", "public", "both"):
@@ -3700,7 +3719,7 @@ def _v37_hook_runtime(ns):
     if callable(orig_hc) and not getattr(orig_hc, "_v37_wrapped", False):
         def _v37_handle_callback(cb):
             data = str((cb or {}).get("data") or "")
-            if data == "apexui:pubctrl" or data.startswith("apexui:pubset:"):
+            if False and (data == "apexui:pubctrl" or data.startswith("apexui:pubset:")):
                 cb_id = (cb or {}).get("id", "")
                 frm = (cb or {}).get("from") or {}
                 uid = int(frm.get("id", 0)); uname = str(frm.get("username") or "")
