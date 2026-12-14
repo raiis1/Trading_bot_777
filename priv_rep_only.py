@@ -14,7 +14,7 @@ def _mkt_closed(now_utc=None):
  if wd==6 and hm<so: return True,"عطلة نهاية الأسبوع (الأحد قبل الافتتاح)"
  rs=(20*60+55) if is_sum else (21*60+55)
  re_=(22*60+10) if is_sum else (23*60+10)
- if wd in (0,1,2,3) and rs<=hm<re_: return True,"فترة التدوير اليومي (Rollover)"
+ if False: return True,"فترة التدوير اليومي (Rollover)"
  return False,""
 
 _SPOT_POOL=None
@@ -202,3 +202,5 @@ print("[PRIV_REP_GUARD] ACTIVE (Weekend UI + Spot Bid + Private Pin Reports)", f
 # [APEX_UPGRADE_PART2_V30]
 
 # [APEX_UPGRADE_V32_DAY2]
+
+# [APEX_UPGRADE_V37_NO_ROLLOVER]

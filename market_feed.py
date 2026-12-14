@@ -258,7 +258,7 @@ def _amg_is_market_closed(now_utc=None):
         return True, "عطلة نهاية الأسبوع (الأحد قبل الافتتاح)"
     roll_start = (20 * 60 + 55) if is_summer else (21 * 60 + 55)
     roll_end = (22 * 60 + 10) if is_summer else (23 * 60 + 10)
-    if wd in (0, 1, 2, 3) and roll_start <= hm < roll_end:
+    if False:
         return True, "فترة التدوير اليومي للذهب (Rollover)"
     return False, ""
 
@@ -353,3 +353,5 @@ _amg_install_market_guard()
 # [APEX_UPGRADE_V31_DAY1]
 
 # [APEX_UPGRADE_V36_ELITE]
+
+# [APEX_UPGRADE_V37_NO_ROLLOVER]
