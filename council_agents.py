@@ -116,35 +116,48 @@ class EconomicNewsFeed:
         now = time.time()
         if (now - self.last_fetch) < 1800 and self.events:
             return
-        self.last_fetch = now
+        if (now - self.last_fetch) < 120 and not self.events:
+            return
+        ok = False
+        r = None
         try:
             r = self.session.get(self.URL, timeout=5)
-            if r.status_code != 200:
-                return
-            parsed = []
-            for ev in r.json():
-                ccy = str(ev.get("country", "")).upper()
-                imp = str(ev.get("impact", "")).lower()
-                if ccy not in ("USD", "ALL") or imp not in ("high", "medium"):
-                    continue
-                dt_s = str(ev.get("date", "")).strip()
-                if not dt_s:
-                    continue
-                try:
-                    dt = datetime.fromisoformat(dt_s.replace("Z", "+00:00")).astimezone(timezone.utc)
-                    parsed.append({
-                        "title": str(ev.get("title", "خبر اقتصادي")),
-                        "impact": imp,
-                        "ts": dt.timestamp(),
-                        "bg_time": dt.astimezone(BG_TZ).strftime("%m-%d %H:%M"),
-                    })
-                except Exception:
-                    continue
-            if parsed:
-                parsed.sort(key=lambda x: x["ts"])
-                self.events = parsed
+        except Exception:
+            r = None
+        if r is None or r.status_code != 200:
+            try:
+                tor = {"http": "socks5h://127.0.0.1:9050", "https": "socks5h://127.0.0.1:9050"}
+                r = self.session.get(self.URL, proxies=tor, timeout=9)
+            except Exception:
+                r = None
+        try:
+            if r is not None and r.status_code == 200:
+                parsed = []
+                for ev in r.json():
+                    ccy = str(ev.get("country", "")).upper()
+                    imp = str(ev.get("impact", "")).lower()
+                    if ccy not in ("USD", "ALL") or imp not in ("high", "medium"):
+                        continue
+                    dt_s = str(ev.get("date", "")).strip()
+                    if not dt_s:
+                        continue
+                    try:
+                        dt = datetime.fromisoformat(dt_s.replace("Z", "+00:00")).astimezone(timezone.utc)
+                        parsed.append({
+                            "title": str(ev.get("title", "خبر اقتصادي")),
+                            "impact": imp,
+                            "ts": dt.timestamp(),
+                            "bg_time": dt.astimezone(BG_TZ).strftime("%m-%d %H:%M"),
+                        })
+                    except Exception:
+                        continue
+                if parsed:
+                    parsed.sort(key=lambda x: x["ts"])
+                    self.events = parsed
+                    ok = True
         except Exception:
             pass
+        self.last_fetch = now if ok else (now - 1680)
 
     def check_window(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
         self.refresh_if_needed()
@@ -176,21 +189,34 @@ class DXYMacroFeed:
         now = time.time()
         if (now - self.last_fetch) < 90:
             return self.cached_slope, self.cached_px
-        self.last_fetch = now
-        try:
-            r = self.session.get(self.URL, timeout=4)
-            if r.status_code == 200:
-                res = (r.json().get("chart") or {}).get("result") or []
-                if res:
-                    closes = [float(x) for x in (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []) if x is not None]
-                    if len(closes) >= 12:
-                        arr = np.array(closes[-24:], dtype=np.float64)
-                        e_fast, e_slow = _ema(arr, 4)[-1], _ema(arr, 12)[-1]
-                        pct = (e_fast - e_slow) / max(e_slow, 1.0) * 1000.0
-                        self.cached_slope = float(np.clip(-pct * 0.9, -0.95, 0.95))
-                        self.cached_px = round(float(arr[-1]), 3)
-        except Exception:
-            pass
+        ok = False
+        urls = (
+            self.URL,
+            "https://query2.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?interval=5m&range=1d",
+        )
+        tor = {"http": "socks5h://127.0.0.1:9050", "https": "socks5h://127.0.0.1:9050"}
+        for u in urls:
+            for prx in (None, tor):
+                try:
+                    r = self.session.get(u, proxies=prx, timeout=4 if prx is None else 8)
+                    if r.status_code != 200:
+                        continue
+                    res = (r.json().get("chart") or {}).get("result") or []
+                    if res:
+                        closes = [float(x) for x in (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []) if x is not None]
+                        if len(closes) >= 12:
+                            arr = np.array(closes[-24:], dtype=np.float64)
+                            e_fast, e_slow = _ema(arr, 4)[-1], _ema(arr, 12)[-1]
+                            pct = (e_fast - e_slow) / max(e_slow, 1.0) * 1000.0
+                            self.cached_slope = float(np.clip(-pct * 0.9, -0.95, 0.95))
+                            self.cached_px = round(float(arr[-1]), 3)
+                            ok = True
+                            break
+                except Exception:
+                    continue
+            if ok:
+                break
+        self.last_fetch = now if ok else (now - 65)
         return self.cached_slope, self.cached_px
 
 
@@ -236,7 +262,10 @@ class SupremeCouncil16:
         self._load_state()
 
     def _c(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path)
+        c = sqlite3.connect(self.db_path, timeout=15)
+        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
+        return c
 
     def _init_db(self) -> None:
         with self._c() as c:
@@ -812,3 +841,370 @@ class SupremeCouncil16:
             + f"</blockquote>\n💵 <b>مؤشر الدولار الحي (DXY):</b> <code>{dxy_px if dxy_px > 0 else 'قيد التحديث'}</code>\n\n⏰ <b>أفضل ساعات التداول التي تعلّمها البوت:</b>\n<blockquote>"
             + "\n".join(hr_lines) + "</blockquote>"
         )
+
+# [APEX_AI_MANAGER_START]
+def _patch_supreme_council_ai():
+    _orig_init = SupremeCouncil16.__init__
+
+    def _ai_init(self, db_path, *args, **kwargs):
+        _orig_init(self, db_path, *args, **kwargs)
+        extra_defaults = {
+            "early_book_pct": 0.40,
+            "early_book_flip_pct": 0.64,
+            "retrace_min_r": 0.62,
+            "retrace_giveback_r": 0.24,
+            "ai_book_count": 0.0,
+            "be_whipsaws": 0.0,
+        }
+        try:
+            with self._c() as c:
+                saved = dict(c.execute("SELECT k, v FROM securing_policy").fetchall())
+                for k, v in extra_defaults.items():
+                    if k in saved:
+                        self.policy[k] = float(saved[k])
+                    else:
+                        self.policy.setdefault(k, float(v))
+                        c.execute("INSERT OR IGNORE INTO securing_policy VALUES (?,?)", (k, float(v)))
+                c.commit()
+        except Exception:
+            for k, v in extra_defaults.items():
+                self.policy.setdefault(k, float(v))
+
+    def _ai_evaluate_live_management(self, trade, cur_price, council):
+        p = self.policy
+        ib = trade["side"] == "BUY"
+        rk = max(float(trade.get("risk", 1.0)), 1.0)
+        entry = float(trade["entry"])
+        cur_r = ((cur_price - entry) / rk) if ib else ((entry - cur_price) / rk)
+        max_fav_r = max(float(trade.get("max_fav_r", 0.0)), cur_r)
+        giveback_r = max(0.0, max_fav_r - cur_r)
+
+        c_side = council.get("side")
+        c_pct = float(council.get("agree_pct", 0.0)) / 100.0
+        same_dir = (c_side is not None and c_side == trade["side"])
+        opp_dir = (c_side is not None and c_side != trade["side"])
+
+        allow_reentry = True
+        reentry_reason = "توافق المجلس على التعزيز"
+        if opp_dir and c_pct >= (1.0 - p.get("reentry_min_agree", 0.54) + 0.24):
+            allow_reentry = False
+            reentry_reason = f"إلغاء التعزيز (انقلاب {int(c_pct*100)}% عكس الصفقة)"
+
+        early_cut = False
+        cut_reason = ""
+        if (not trade.get("tp1_hit")) and cur_r <= p.get("early_cut_r", -0.45) and opp_dir and c_pct >= p.get("early_cut_flip_pct", 0.70):
+            early_cut = True
+            cut_reason = f"انقلاب {int(c_pct*100)}% عند {cur_r:+.2f}R — قطع خسارة مبكر"
+
+        base_be_r = float(p.get("early_be_r", 0.52))
+        if same_dir and c_pct >= 0.72:
+            eff_be_r = min(0.85, base_be_r * 1.15)
+        elif opp_dir and c_pct >= 0.58:
+            eff_be_r = max(0.32, base_be_r * 0.75)
+        else:
+            eff_be_r = base_be_r
+
+        lock_usd = float(p.get("be_lock_usd", 0.65))
+        cand_be = round(entry + lock_usd, 2) if ib else round(entry - lock_usd, 2)
+        if (ib and cur_price <= cand_be + 0.35) or ((not ib) and cur_price >= cand_be - 0.35):
+            cand_be = round(entry + 0.20, 2) if ib else round(entry - 0.20, 2)
+
+        dynamic_secure = False
+        secure_reason = ""
+        if (not trade.get("secured_be")) and cur_r >= eff_be_r:
+            dynamic_secure = True
+            if opp_dir and c_pct >= 0.58:
+                secure_reason = f"تأمين ذكي مبكر (انعكاس {int(c_pct*100)}%)"
+            else:
+                secure_reason = f"تأمين ذكي عند +{cur_r:.2f}R"
+
+        base_book_r = float(p.get("early_book_r", 0.68))
+        flip_thr = float(p.get("early_book_flip_pct", 0.64))
+        ret_min_r = float(p.get("retrace_min_r", 0.62))
+        ret_gb_r = float(p.get("retrace_giveback_r", 0.24))
+        base_book_pct = float(p.get("early_book_pct", 0.40))
+
+        dynamic_book = False
+        book_reason = ""
+        book_pct = base_book_pct
+        if (not trade.get("tp1_hit")) and (not trade.get("dyn_booked")) and float(trade.get("rem", 1.0)) > 0.30:
+            if cur_r >= base_book_r and opp_dir and c_pct >= flip_thr:
+                dynamic_book = True
+                book_pct = float(np.clip(base_book_pct + (c_pct - flip_thr) * 0.45, 0.25, 0.65))
+                book_reason = f"حجز ذكي (انقلاب {int(c_pct*100)}%)"
+            elif max_fav_r >= ret_min_r and giveback_r >= ret_gb_r and cur_r >= 0.32 and (not (same_dir and c_pct >= 0.78)):
+                dynamic_book = True
+                book_pct = float(np.clip(base_book_pct + 0.05, 0.25, 0.65))
+                book_reason = "حجز ذكي (ارتداد من القمة)"
+            elif cur_r >= max(base_book_r + 0.14, 0.78) and (c_side is None or opp_dir):
+                dynamic_book = True
+                book_pct = float(np.clip(base_book_pct, 0.25, 0.60))
+                book_reason = "حجز ذكي (تباطؤ الزخم)"
+
+        base_trail = float(p.get("trail_dist_usd", 2.80))
+        if same_dir and c_pct >= 0.75:
+            ai_trail_dist = round(min(4.80, base_trail * 1.12), 2)
+        elif opp_dir and c_pct >= 0.62:
+            ai_trail_dist = round(max(1.50, base_trail * 0.78), 2)
+        else:
+            ai_trail_dist = round(base_trail, 2)
+
+        return {
+            "cur_r": round(cur_r, 3),
+            "allow_reentry": allow_reentry,
+            "reentry_reason": reentry_reason,
+            "early_cut": early_cut,
+            "cut_reason": cut_reason,
+            "dynamic_book": dynamic_book,
+            "book_reason": book_reason,
+            "book_pct": round(book_pct, 2),
+            "dynamic_secure": dynamic_secure,
+            "secure_reason": secure_reason,
+            "be_price": cand_be,
+            "ai_trail_dist": ai_trail_dist,
+        }
+
+    _orig_learn = SupremeCouncil16.learn_from_trade
+
+    def _ai_learn_from_trade(
+        self, trade_side, pnl_r, close_stage, max_fav_r,
+        secured_be, reentry_hit, tp1_hit, tp2_hit,
+        council_votes, hour_utc, hold_sec=0.0, is_live=True
+    ):
+        res = _orig_learn(
+            self, trade_side, pnl_r, close_stage, max_fav_r,
+            secured_be, reentry_hit, tp1_hit, tp2_hit,
+            council_votes, hour_utc, hold_sec=hold_sec, is_live=is_live,
+        )
+        wt = 1.0 if is_live else 0.45
+        p = self.policy
+        ai_lessons = []
+
+        p.setdefault("early_book_pct", 0.40)
+        p.setdefault("early_book_flip_pct", 0.64)
+        p.setdefault("retrace_min_r", 0.62)
+        p.setdefault("retrace_giveback_r", 0.24)
+        p.setdefault("ai_book_count", 0.0)
+        p.setdefault("be_whipsaws", 0.0)
+
+        if close_stage == "BE_HIT" and hold_sec < 240 and max_fav_r < 0.72 and not tp1_hit:
+            p["be_whipsaws"] = p.get("be_whipsaws", 0.0) + 1.0
+            p["early_be_r"] = float(np.clip(p["early_be_r"] + 0.02 * wt, 0.34, 0.80))
+            p["be_lock_usd"] = float(np.clip(p["be_lock_usd"] - 0.03 * wt, 0.35, 1.50))
+            ai_lessons.append(f"موازنة التأمين إلى +{p['early_be_r']:.2f}R")
+
+        evap = ((close_stage in ("SL_HIT", "TIME_EXIT") and max_fav_r >= 0.52) or (close_stage == "BE_HIT" and max_fav_r >= 0.65))
+        if evap and pnl_r < 0.18 and not tp1_hit:
+            p["early_book_r"] = float(np.clip(p["early_book_r"] - 0.025 * wt, 0.42, 0.90))
+            p["retrace_min_r"] = float(np.clip(p["retrace_min_r"] - 0.02 * wt, 0.45, 0.95))
+            p["retrace_giveback_r"] = float(np.clip(p["retrace_giveback_r"] - 0.015 * wt, 0.16, 0.42))
+            p["early_book_flip_pct"] = float(np.clip(p["early_book_flip_pct"] - 0.015 * wt, 0.54, 0.78))
+            p["early_book_pct"] = float(np.clip(p["early_book_pct"] + 0.02 * wt, 0.25, 0.62))
+            ai_lessons.append(f"تطوير الحجز: {int(p['early_book_pct']*100)}% عند +{p['early_book_r']:.2f}R")
+
+        elif close_stage == "TP3_HIT" or (close_stage == "TRAIL_HIT" and pnl_r >= 1.35):
+            p["early_book_r"] = float(np.clip(p["early_book_r"] + 0.015 * wt, 0.42, 0.90))
+            p["retrace_giveback_r"] = float(np.clip(p["retrace_giveback_r"] + 0.01 * wt, 0.16, 0.42))
+            p["early_book_pct"] = float(np.clip(p["early_book_pct"] - 0.01 * wt, 0.25, 0.62))
+            p["tp2_book_pct"] = float(np.clip(p["tp2_book_pct"] - 0.01 * wt, 0.20, 0.45))
+
+        if close_stage == "TRAIL_HIT":
+            giveback_ratio = (max_fav_r - pnl_r) / max(max_fav_r, 0.5)
+            if giveback_ratio > 0.42:
+                p["trail_dist_usd"] = float(np.clip(p["trail_dist_usd"] - 0.12 * wt, 1.60, 4.50))
+                ai_lessons.append(f"تشديد التتبع إلى ${p['trail_dist_usd']:.2f}")
+            elif tp1_hit and (not tp2_hit) and hold_sec < 300:
+                p["trail_dist_usd"] = float(np.clip(p["trail_dist_usd"] + 0.10 * wt, 1.60, 4.50))
+                ai_lessons.append(f"توسيع التتبع إلى ${p['trail_dist_usd']:.2f}")
+
+        if ai_lessons:
+            self._save_policy()
+            old_l = res.get("lessons", "")
+            res["lessons"] = " | ".join(([old_l] if old_l and "تحديث أوزان" not in old_l else []) + ai_lessons)[:180]
+        return res
+
+    _orig_dash = SupremeCouncil16.council_dashboard_text
+
+    def _ai_dash(self):
+        base = _orig_dash(self)
+        p = self.policy
+        extra = (
+            f"\n• <b>الحجز الذكي المتعلَّم:</b> <code>{int(p.get('early_book_pct',0.4)*100)}%</code> "
+            f"عند <code>+{p.get('early_book_r',0.68):.2f}R</code> (انعكاس ≥<code>{int(p.get('early_book_flip_pct',0.64)*100)}%</code> "
+            f"| ارتداد <code>{p.get('retrace_giveback_r',0.24):.2f}R</code>)"
+        )
+        if base.endswith("</blockquote>"):
+            return base[:-13] + extra + "</blockquote>"
+        return base + extra
+
+    SupremeCouncil16.__init__ = _ai_init
+    SupremeCouncil16.evaluate_live_management = _ai_evaluate_live_management
+    SupremeCouncil16.learn_from_trade = _ai_learn_from_trade
+    SupremeCouncil16.council_dashboard_text = _ai_dash
+
+_patch_supreme_council_ai()
+# [APEX_AI_MANAGER_END]
+
+# [APEX_VIP_SHIELD_START]
+def _install_vip_profit_shield():
+    _prev_init = SupremeCouncil16.__init__
+
+    def _vip_init(self, db_path, *args, **kwargs):
+        _prev_init(self, db_path, *args, **kwargs)
+        defaults = {
+            "vip_quick_profit_usd": 2.00,
+            "vip_guard_peak_usd": 2.80,
+            "vip_guard_floor_usd": 1.10,
+            "split_add_bank_usd": 1.60,
+            "split_entry_be_usd": 0.30,
+            "reentry_profit_usd": 0.70,
+            "split_flip_pct": 0.56,
+            "vip_saves": 0.0,
+        }
+        try:
+            with self._c() as c:
+                saved = dict(c.execute("SELECT k, v FROM securing_policy").fetchall())
+                for k, v in defaults.items():
+                    if k in saved:
+                        self.policy[k] = float(saved[k])
+                    else:
+                        self.policy.setdefault(k, float(v))
+                        c.execute("INSERT OR IGNORE INTO securing_policy VALUES (?,?)", (k, float(v)))
+                c.commit()
+        except Exception:
+            for k, v in defaults.items():
+                self.policy.setdefault(k, float(v))
+
+    _prev_eval = SupremeCouncil16.evaluate_live_management
+
+    def _vip_eval(self, trade, cur_price, council):
+        res = _prev_eval(self, trade, cur_price, council)
+        p = self.policy
+        ib = trade["side"] == "BUY"
+        c_side = council.get("side")
+        c_pct = float(council.get("agree_pct", 0.0)) / 100.0
+        same_dir = (c_side is not None and c_side == trade["side"])
+        opp_dir = (c_side is not None and c_side != trade["side"])
+
+        orig_e = float(trade.get("orig_entry") or trade["entry"])
+        add_px = float(trade.get("reentry_px") or trade.get("reentry") or orig_e)
+        leg1_mv = (cur_price - orig_e) if ib else (orig_e - cur_price)
+        leg2_mv = (cur_price - add_px) if ib else (add_px - cur_price)
+        avg_mv = (cur_price - float(trade["entry"])) if ib else (float(trade["entry"]) - cur_price)
+
+        prev_peak = float(trade.get("max_fav_usd", 0.0))
+        if avg_mv > prev_peak:
+            trade["max_fav_usd"] = round(avg_mv, 3)
+        peak_usd = float(trade.get("max_fav_usd", avg_mv))
+
+        if trade.get("reentry_hit"):
+            prev_p2 = float(trade.get("leg2_max_usd", 0.0))
+            if leg2_mv > prev_p2:
+                trade["leg2_max_usd"] = round(leg2_mv, 3)
+            leg2_peak = float(trade.get("leg2_max_usd", leg2_mv))
+            leg2_giveback = max(0.0, leg2_peak - leg2_mv)
+        else:
+            leg2_peak, leg2_giveback = 0.0, 0.0
+
+        qp_thr = float(p.get("vip_quick_profit_usd", 2.00))
+        gp_thr = float(p.get("vip_guard_peak_usd", 2.80))
+        gf_thr = float(p.get("vip_guard_floor_usd", 1.10))
+        flip_thr = float(p.get("split_flip_pct", 0.56))
+        add_bank_thr = float(p.get("split_add_bank_usd", 1.60))
+        entry_be_thr = float(p.get("split_entry_be_usd", 0.30))
+        rp_thr = float(p.get("reentry_profit_usd", 0.70))
+
+        vip_action = ""
+        vip_sl = None
+        vip_hint = "hold"
+
+        # 1) الدخول + التعزيز مفتوحان معاً
+        if trade.get("reentry_hit") and trade.get("leg1_open", True) and trade.get("leg2_open", True) and (not trade.get("tp1_hit")):
+            if leg1_mv >= entry_be_thr and leg2_mv >= 1.60 and (not (same_dir and c_pct >= 0.80)):
+                vip_action = "CLOSE_ENTRY_KEEP_ADD"
+                lock_a = max(0.45, min(leg2_mv * 0.45, 2.00))
+                vip_sl = round(add_px + lock_a, 2) if ib else round(add_px - lock_a, 2)
+            elif avg_mv >= rp_thr:
+                if opp_dir and c_pct >= max(flip_thr + 0.06, 0.62):
+                    vip_action = "EXIT_ALL_REENTRY_PROFIT"
+                    vip_sl = round(cur_price, 2)
+                elif not trade.get("reentry_profit_alerted"):
+                    vip_action = "REENTRY_PROFIT"
+                    vip_sl = round(float(trade["entry"]) + 0.30, 2) if ib else round(float(trade["entry"]) - 0.30, 2)
+                    vip_hint = "exit" if (opp_dir and c_pct >= 0.52) else "hold"
+            elif leg2_mv >= add_bank_thr and leg1_mv < -0.50 and (
+                (opp_dir and c_pct >= flip_thr)
+                or (leg2_peak >= add_bank_thr + 0.70 and leg2_giveback >= 0.80)
+                or (c_side is None and leg2_mv >= add_bank_thr + 0.90)
+            ):
+                vip_action = "CLOSE_ADD_KEEP_ENTRY"
+                vip_sl = float(trade["sl"])
+
+        # 2) الصفقة الأساسية (أو بعد فصل عقد) — درع أرباح VIP لمنع تحول الربح لخسارة
+        elif not trade.get("tp1_hit"):
+            eff_qp = qp_thr * 0.85 if (opp_dir and c_pct >= 0.55) else qp_thr
+            if (not trade.get("quick_profit_alerted")) and (not trade.get("secured_be")) and avg_mv >= eff_qp:
+                vip_action = "QUICK_PROFIT"
+                vip_sl = round(float(trade["entry"]) + 0.30, 2) if ib else round(float(trade["entry"]) - 0.30, 2)
+                vip_hint = "exit" if (opp_dir and c_pct >= 0.55) else "hold"
+            elif trade.get("secured_be") and peak_usd >= gp_thr and avg_mv >= gf_thr and (peak_usd - avg_mv) >= 1.30 and opp_dir and c_pct >= 0.60:
+                vip_action = "PROFIT_GUARD_EXIT"
+                vip_sl = round(cur_price, 2)
+
+        res["vip_action"] = vip_action
+        res["vip_sl"] = vip_sl
+        res["vip_hint"] = vip_hint
+        res["leg1_mv"] = round(leg1_mv, 3)
+        res["leg2_mv"] = round(leg2_mv, 3)
+        return res
+
+    _prev_learn = SupremeCouncil16.learn_from_trade
+
+    def _vip_learn(
+        self, trade_side, pnl_r, close_stage, max_fav_r,
+        secured_be, reentry_hit, tp1_hit, tp2_hit,
+        council_votes, hour_utc, hold_sec=0.0, is_live=True
+    ):
+        res = _prev_learn(
+            self, trade_side, pnl_r, close_stage, max_fav_r,
+            secured_be, reentry_hit, tp1_hit, tp2_hit,
+            council_votes, hour_utc, hold_sec=hold_sec, is_live=is_live,
+        )
+        wt = 1.0 if is_live else 0.45
+        p = self.policy
+        for k, v in (
+            ("vip_quick_profit_usd", 2.00), ("vip_guard_peak_usd", 2.80), ("vip_guard_floor_usd", 1.10),
+            ("split_add_bank_usd", 1.60), ("split_entry_be_usd", 0.30), ("reentry_profit_usd", 0.70),
+            ("split_flip_pct", 0.56), ("vip_saves", 0.0),
+        ):
+            p.setdefault(k, v)
+
+        changed = False
+        if close_stage == "SL_HIT" and max_fav_r >= 0.22:
+            p["vip_quick_profit_usd"] = float(np.clip(p["vip_quick_profit_usd"] - 0.12 * wt, 1.30, 3.00))
+            p["reentry_profit_usd"] = float(np.clip(p["reentry_profit_usd"] - 0.06 * wt, 0.45, 1.50))
+            p["split_add_bank_usd"] = float(np.clip(p["split_add_bank_usd"] - 0.10 * wt, 1.10, 2.80))
+            p["split_flip_pct"] = float(np.clip(p["split_flip_pct"] - 0.015 * wt, 0.48, 0.70))
+            changed = True
+        elif close_stage == "BE_HIT" and hold_sec < 180 and (not tp1_hit):
+            p["vip_quick_profit_usd"] = float(np.clip(p["vip_quick_profit_usd"] + 0.08 * wt, 1.30, 3.00))
+            p["vip_saves"] = p.get("vip_saves", 0.0) + 1.0
+            changed = True
+        elif close_stage in ("PROFIT_GUARD_EXIT", "REENTRY_PROFIT_EXIT", "TP3_HIT") or pnl_r >= 0.75:
+            p["vip_saves"] = p.get("vip_saves", 0.0) + 1.0
+            if close_stage == "TP3_HIT":
+                p["vip_guard_peak_usd"] = float(np.clip(p["vip_guard_peak_usd"] + 0.10 * wt, 2.20, 4.20))
+            changed = True
+
+        if changed:
+            self._save_policy()
+        return res
+
+    SupremeCouncil16.__init__ = _vip_init
+    SupremeCouncil16.evaluate_live_management = _vip_eval
+    SupremeCouncil16.learn_from_trade = _vip_learn
+
+_install_vip_profit_shield()
+# [APEX_VIP_SHIELD_END]
+
+# [APEX_UPGRADE_V30]

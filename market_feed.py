@@ -12,8 +12,13 @@ class MarketFeed:
     def __init__(self, ticker: str = "GC=F", timeout: int = 8) -> None:
         self.ticker = ticker
         self.timeout = timeout
+        from requests.adapters import HTTPAdapter
         self.session = requests.Session()
+        _ad = HTTPAdapter(pool_connections=6, pool_maxsize=12)
+        self.session.mount("http://", _ad)
+        self.session.mount("https://", _ad)
         self.session.headers.update({"User-Agent": "Mozilla/5.0 (Linux; Android 14)"})
+        self._db_off_ts = 0.0
         self.spot_sync = os.getenv("SPOT_SYNC", "1") == "1"
         self.manual_offset = float(os.getenv("SPOT_OFFSET", "0.0"))
         self._last_spot: Optional[float] = None
@@ -75,7 +80,7 @@ class MarketFeed:
         for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
             url = f"https://{host}/v8/finance/chart/{self.ticker}?interval={interval}&range={range_str}"
             try:
-                resp = self.session.get(url, timeout=self.timeout)
+                resp = self.session.get(url, timeout=(3.5, min(float(self.timeout), 5.5)))
                 if resp.status_code != 200:
                     continue
                 res = (resp.json().get("chart") or {}).get("result") or []
@@ -198,3 +203,116 @@ class MarketFeed:
             "close": m1["close"][-trim:].reshape(blocks, 5)[:, -1],
             "volume": m1["volume"][-trim:].reshape(blocks, 5).sum(axis=1),
         }
+
+# [APEX_MARKET_GUARD_START]
+import datetime as _amg_dt, requests as _amg_req
+
+def _amg_is_market_closed(now_utc=None):
+    now_utc = now_utc or _amg_dt.datetime.now(_amg_dt.timezone.utc)
+    wd = now_utc.weekday()
+    hm = now_utc.hour * 60 + now_utc.minute
+    md = (now_utc.month, now_utc.day)
+    if md in ((12, 25), (1, 1)):
+        return True, f"عطلة رسمية عالمية ({now_utc.strftime('%m-%d')})"
+    is_summer = 4 <= now_utc.month <= 10
+    fri_close = (20 * 60 + 30) if is_summer else (21 * 60 + 30)
+    sun_open = (22 * 60 + 15) if is_summer else (23 * 60 + 15)
+    if wd == 5:
+        return True, "عطلة نهاية الأسبوع (السبت)"
+    if wd == 4 and hm >= fri_close:
+        return True, "إغلاق السوق الأسبوعي (الجمعة)"
+    if wd == 6 and hm < sun_open:
+        return True, "عطلة نهاية الأسبوع (الأحد قبل الافتتاح)"
+    roll_start = (20 * 60 + 55) if is_summer else (21 * 60 + 55)
+    roll_end = (22 * 60 + 10) if is_summer else (23 * 60 + 10)
+    if wd in (0, 1, 2, 3) and roll_start <= hm < roll_end:
+        return True, "فترة التدوير اليومي للذهب (Rollover)"
+    return False, ""
+
+def _amg_spot_bid():
+    try:
+        s = _amg_req.Session()
+        s.trust_env = False
+        s.headers.update({"User-Agent": "Mozilla/5.0"})
+        r = s.get("https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD", timeout=4).json()
+        b = float(r[0]["spreadProfilePrices"][0]["bid"])
+        if 1500.0 < b < 10000.0:
+            return round(b, 2)
+    except Exception:
+        pass
+    return None
+
+def _amg_shift_bars(bars, diff):
+    if bars is None or abs(diff) < 0.05:
+        return
+    try:
+        for col in ("open", "high", "low", "close"):
+            if col in bars:
+                v = bars[col]
+                if isinstance(v, list):
+                    bars[col] = [round(float(x) + diff, 2) for x in v]
+                else:
+                    bars[col] = v + diff
+    except Exception:
+        pass
+
+def _amg_install_market_guard():
+    if getattr(MarketFeed.fetch_mtf, "_amg_v2", False):
+        return
+    _orig_fetch_mtf = MarketFeed.fetch_mtf
+
+    def _guarded_fetch_mtf(self):
+        now_ts = time.time()
+        closed, reason = _amg_is_market_closed()
+        if closed:
+            last_log = getattr(self, "_amg_last_log", 0.0)
+            if now_ts - last_log >= 1800:
+                self._amg_last_log = now_ts
+                print(f"[MARKET_GUARD] ⏸️ السوق مغلق ({reason}) — البوت في وضع استراحة آمن", flush=True)
+            time.sleep(5)
+            return None, None
+
+        if (now_ts - getattr(self, "_db_off_ts", 0.0)) >= 15.0:
+            self._db_off_ts = now_ts
+            try:
+                import sqlite3 as _sq3, pathlib as _pl3
+                _dbp = _pl3.Path.home() / "Trading_bot_777/data/apex_pro_stats.db"
+                if _dbp.exists():
+                    with _sq3.connect(str(_dbp), timeout=3) as _c:
+                        _r = _c.execute("SELECT v FROM risk_rules WHERE k='offset_XAUUSD'").fetchone()
+                        if _r:
+                            self.manual_offset = float(_r[0])
+            except Exception:
+                pass
+
+        m1, m5 = _orig_fetch_mtf(self)
+        if m1 is None or m5 is None:
+            return None, None
+
+        # كاشف العطل المفاجئة والسعر الجامد (7 دقائق بدون حركة)
+        try:
+            px = float(m1["close"][-1])
+            last_px = getattr(self, "_amg_last_px", None)
+            same_since = getattr(self, "_amg_same_since", now_ts)
+            if last_px is None or abs(px - last_px) >= 0.05:
+                self._amg_last_px = px
+                self._amg_same_since = now_ts
+            elif (now_ts - same_since) >= 420:
+                last_log = getattr(self, "_amg_last_log", 0.0)
+                if now_ts - last_log >= 900:
+                    self._amg_last_log = now_ts
+                    print(f"[MARKET_GUARD] ⏸️ سعر الذهب جامد عند {px:.2f} منذ 7 دقائق — إيقاف مؤقت", flush=True)
+                time.sleep(5)
+                return None, None
+        except Exception:
+            pass
+
+        return m1, m5
+
+    _guarded_fetch_mtf._amg_v2 = True
+    MarketFeed.fetch_mtf = _guarded_fetch_mtf
+
+_amg_install_market_guard()
+# [APEX_MARKET_GUARD_END]
+
+# [APEX_UPGRADE_PART2_V30]

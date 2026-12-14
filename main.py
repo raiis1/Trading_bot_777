@@ -1,3 +1,8 @@
+import traceback
+
+def _okx_exec(*args):
+    pass  # [OKX_REMOVED]
+
 #!/usr/bin/env python3
 """
 APEX-DNA v19.0 — محرك المجلس الأعلى للخبراء الـ 16 + حساب دقيق للنقاط (Pips) + ضبط تلقائي لـ 45–55 صفقة يومياً
@@ -32,6 +37,16 @@ CONSENSUS_LEVELS = {
     "STRICT": {"pct": 78, "label": "🏛️ صارم ثابت (≥78%)"},
 }
 
+
+# OKX_AUTO_BRIDGE_V1
+def _okx_fire(*args):
+    pass  # [OKX_REMOVED]
+
+def _okx_on_open(t):
+    pass  # [OKX_REMOVED]
+
+def _okx_on_step(t, updates, st):
+    pass  # [OKX_REMOVED]
 
 def utc_day() -> str: return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 def bg_day() -> str: return datetime.now(BG_TZ).strftime("%Y-%m-%d")
@@ -68,20 +83,117 @@ class RelayBridge:
         return []
 
 
+
+
+
+# [APEX_BREAKDOWN_HELPER_START]
+import pathlib as _apex_pl
+from datetime import timedelta as _apex_td
+
+def _apex_calc_breakdown(t, ex, tot_usd):
+    ib = (t.get("side") == "BUY")
+    sgn = 1.0 if ib else -1.0
+    had_re = bool(t.get("reentry_hit", False))
+    was_sec = bool(t.get("secured_be", False) or t.get("tp1_hit", False) or t.get("trail_active", False))
+    if not had_re:
+        mp = int(round(float(tot_usd) * 10.0))
+        return {"had_reentry": False, "was_secured": was_sec, "main_pips": mp, "reentry_pips": 0, "total_pips": mp}
+
+    orig_e = float(t.get("orig_entry") or t.get("entry") or ex)
+    add_p = float(t.get("reentry_px") or t.get("reentry") or orig_e)
+    avg_e = (orig_e + 2.0 * add_p) / 3.0
+
+    if t.get("leg1_closed_usd") is not None:
+        l1_usd = float(t["leg1_closed_usd"])
+        l2_usd = 2.0 * sgn * (float(ex) - add_p)
+    elif t.get("leg2_closed_usd") is not None:
+        l2_usd = 2.0 * float(t["leg2_closed_usd"])
+        l1_usd = sgn * (float(ex) - orig_e)
+    else:
+        eff_ex = avg_e + sgn * float(tot_usd)
+        l1_usd = sgn * (eff_ex - orig_e)
+        l2_usd = 2.0 * sgn * (eff_ex - add_p)
+
+    mp = int(round(l1_usd * 10.0))
+    rp = int(round(l2_usd * 10.0))
+    return {"had_reentry": True, "was_secured": was_sec, "main_pips": mp, "reentry_pips": rp, "total_pips": mp + rp}
+
+
+def _apex_save_breakdown(t, stage, ex, tot_r, bd):
+    try:
+        dbp = _apex_pl.Path.home() / "Trading_bot_777/data/apex_pro_stats.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        bg = datetime.now(timezone.utc) + _apex_td(hours=3)
+        with sqlite3.connect(str(dbp), timeout=10) as c:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS trade_breakdown ("
+                "trade_uid TEXT PRIMARY KEY, date_str TEXT NOT NULL, symbol TEXT DEFAULT 'XAUUSD', "
+                "side TEXT DEFAULT '', stage TEXT DEFAULT '', had_reentry INTEGER DEFAULT 0, "
+                "was_secured INTEGER DEFAULT 0, main_pips REAL DEFAULT 0.0, reentry_pips REAL DEFAULT 0.0, "
+                "total_pips REAL DEFAULT 0.0, pnl_r REAL DEFAULT 0.0, ts TEXT NOT NULL)"
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO trade_breakdown VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(t.get("trade_uid") or f"t_{int(time.time())}"),
+                    bg.strftime("%Y-%m-%d"),
+                    str(t.get("symbol") or "XAUUSD"),
+                    str(t.get("side") or ""),
+                    str(stage or ""),
+                    1 if bd["had_reentry"] else 0,
+                    1 if bd["was_secured"] else 0,
+                    float(bd["main_pips"]),
+                    float(bd["reentry_pips"]),
+                    float(bd["total_pips"]),
+                    float(round(tot_r, 3)),
+                    bg.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            c.commit()
+    except Exception:
+        pass
+# [APEX_BREAKDOWN_HELPER_END]
+
 class TradeTracker:
     def __init__(self, db_path) -> None:
         self.db_path = db_path
+        self.state_file = config.DB_PATH.parent / "active_live_trades.json"
         self.live_trades: List[Dict[str, Any]] = []
         self.training_trades: List[Dict[str, Any]] = []
         self.shadow_trades: List[Dict[str, Any]] = []
         self.last_close_ts: float = 0.0
-        with sqlite3.connect(self.db_path) as c:
+        with sqlite3.connect(self.db_path, timeout=15) as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA synchronous=NORMAL")
             c.execute(
                 "CREATE TABLE IF NOT EXISTS trade_history ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, day_key TEXT, ts_utc TEXT, "
                 "strategy_id TEXT, regime TEXT, side TEXT, entry REAL, exit_price REAL, "
                 "stage TEXT, pnl_r REAL, is_live INTEGER)"
             )
+        self._load_live_state()
+
+    def _save_live_state(self) -> None:
+        try:
+            tmp = self.state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.live_trades, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.state_file)
+        except Exception:
+            pass
+
+    def _load_live_state(self) -> None:
+        try:
+            if not self.state_file.exists():
+                return
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                now = time.time()
+                valid = [x for x in data if isinstance(x, dict) and (now - float(x.get("opened_at", 0))) < 21600]
+                if valid:
+                    self.live_trades = valid
+                    print(f"[RECOVER] Restored {len(valid)} open live trade(s) after restart.", flush=True)
+        except Exception:
+            pass
 
     def today_live_count(self) -> int:
         with sqlite3.connect(self.db_path) as c:
@@ -115,7 +227,10 @@ class TradeTracker:
         )
 
     def open_live(self, plan: Dict[str, Any], idx: int) -> Dict[str, Any]:
-        t = self._make_pos(plan, idx); self.live_trades.append(t); return t
+        t = self._make_pos(plan, idx)
+        self.live_trades.append(t)
+        self._save_live_state()
+        return t
 
     def open_training(self, plan: Dict[str, Any]) -> Dict[str, Any]:
         t = self._make_pos(plan, 0); t["is_training"] = True; self.training_trades.append(t); return t
@@ -135,6 +250,7 @@ class TradeTracker:
         return (px - t["entry"]) if t["side"] == "BUY" else (t["entry"] - px)
 
     def manual_secure_live(self, price: float, relay: RelayBridge) -> str:
+        pass  # [OKX_REMOVED]
         if not self.live_trades: return "لا توجد صفقة مفتوحة حالياً لتأمينها."
         t = self.live_trades[0]; ib = t["side"] == "BUY"
         lock = float(t.get("be_lock_usd", 0.65))
@@ -153,6 +269,7 @@ class TradeTracker:
         return f"🛡️ تم تأمين الصفقة على <code>{new_sl}</code> وإرسال الإشعار للقناة والجميع."
 
     def manual_book_live(self, price: float, relay: RelayBridge) -> str:
+        pass  # [OKX_REMOVED]
         if not self.live_trades: return "لا توجد صفقة مفتوحة حالياً لحجز أرباحها."
         t = self.live_trades[0]
         if t["rem"] <= 0.25: return "تم حجز معظم أرباح الصفقة مسبقاً."
@@ -173,8 +290,10 @@ class TradeTracker:
         return f"💰 تم حجز {int(bf*100)}% عند <code>{round(price,2)}</code> ({calc_pips(mv_usd):+d} نقطة) وتأمين المتبقي."
 
     def force_close_live(self, price: float, brain: ApexDNABrain, council: SupremeCouncil16, relay: RelayBridge) -> str:
+        pass  # [OKX_REMOVED]
         if not self.live_trades: return "لا توجد صفقة منشورة مفتوحة حالياً لإغلاقها."
         t = self.live_trades.pop(0)
+        self._save_live_state()
         mv_usd = self._price_move_usd(t, price)
         tot_r = t["realized_r"] + t["rem"] * (mv_usd / t["risk"])
         tot_usd = t["realized_usd"] + t["rem"] * mv_usd
@@ -209,24 +328,100 @@ class TradeTracker:
         if fav_r > t["max_fav_r"]: t["max_fav_r"] = round(fav_r, 3)
 
         mgmt = council.evaluate_live_management(t, price, council_res)
-        cur_mv = ((price - t["entry"]) if t["side"] == "BUY" else (t["entry"] - price))
-        near_tp1 = abs(t["tp1"] - t["entry"]) * 0.72
-        retrace = ((not t.get("tp1_hit")) and (not t.get("dyn_booked")) and (fav_usd >= max(near_tp1, 20.0)) and (cur_mv >= 15.0) and ((fav_usd - cur_mv) >= 5.0))
-        if (not t.get("secured_be")) and ((fav_r >= (30.0 / rk)) or (fav_usd >= 30.0)):
-            mgmt["dynamic_secure"] = True
+        retrace = False  # AI evaluate_live_management controls adaptive BE & booking
 
         # 1) Smart Voted Re-entry
         if not t["reentry_hit"] and not t["reentry_vetoed"] and not t["tp1_hit"] and not t["secured_be"]:
             if (ib and low <= t["reentry"]) or (not ib and high >= t["reentry"]):
                 if mgmt["allow_reentry"]:
                     t["reentry_hit"] = True
-                    t["entry"] = round(0.5 * (t["entry"] + t["reentry"]), 2)
+                    t.setdefault("orig_entry", t["entry"])
+                    t["reentry_px"] = t["reentry"]
+                    t["leg1_open"] = True
+                    t["leg2_open"] = True
+                    t["entry"] = round((t["entry"] + 2.0 * t["reentry"]) / 3.0, 2)
                     updates.append(("REENTRY_FILLED", t["reentry"], 0.0, 0.0, {"avg_entry": t["entry"]}, f"⚡ موافقة الخبراء على التعزيز — متوسط الدخول الجديد: <code>{t['entry']}</code>"))
                 else:
                     t["reentry_vetoed"] = True
                     council.policy["reentry_blocked"] += 1.0; council._save_policy()
                     mv_u = self._price_move_usd(t, price)
                     updates.append(("REENTRY_VETOED", round(price, 2), mgmt["cur_r"], mv_u, {}, f"🚫 {mgmt['reentry_reason']}"))
+
+
+        # [APEX_REENTRY_PROFIT_START]
+        _va = mgmt.get("vip_action", "")
+        _vh = mgmt.get("vip_hint", "hold")
+        if _va == "QUICK_PROFIT":
+            t["quick_profit_alerted"] = True
+            t["secured_be"] = True
+            _mv = self._price_move_usd(t, price)
+            _nsl = float(mgmt.get("vip_sl") or (round(t["entry"] + 0.30, 2) if ib else round(t["entry"] - 0.30, 2)))
+            if (ib and _nsl > t["sl"]) or ((not ib) and _nsl < t["sl"]):
+                t["sl"] = _nsl
+            updates.append((
+                "QUICK_PROFIT", round(price, 2), round(_mv / rk, 2), _mv,
+                {"new_sl": t["sl"], "hint": _vh},
+                f"الصفقة على ربح حالياً عند <code>{round(price,2)}</code> — تقدر تطلع أو أمّن على <code>{t['sl']}</code>",
+            ))
+        elif _va == "PROFIT_GUARD_EXIT":
+            ex = round(price, 2)
+            mv_u = self._price_move_usd(t, ex)
+            tot_r = t["realized_r"] + t["rem"] * (mv_u / rk)
+            tot_usd = t["realized_usd"] + t["rem"] * mv_u
+            return updates, "PROFIT_GUARD_EXIT", ex, tot_r, tot_usd
+        elif _va == "CLOSE_ENTRY_KEEP_ADD":
+            t["leg1_open"] = False
+            t["secured_be"] = True
+            t["reentry_profit_alerted"] = True
+            _orig_e = float(t.get("orig_entry") or t["entry"])
+            _add_p = float(t.get("reentry_px") or t["reentry"])
+            _l1_mv = float(mgmt.get("leg1_mv", 0.0))
+            _l2_mv = float(mgmt.get("leg2_mv", 0.0))
+            t["realized_usd"] += 0.5 * _l1_mv
+            t["realized_r"] += 0.5 * (_l1_mv / rk)
+            t["entry"] = _add_p
+            t["rem"] = round(max(0.45, t["rem"] * 0.5), 2)
+            _nsl = float(mgmt.get("vip_sl") or _add_p)
+            if (ib and _nsl > t["sl"]) or ((not ib) and _nsl < t["sl"]):
+                t["sl"] = _nsl
+            updates.append((
+                "CLOSE_ENTRY_KEEP_ADD", round(price, 2), round((_l2_mv * 2.0) / rk, 2), _l2_mv * 2.0,
+                {"new_sl": t["sl"], "orig_entry": _orig_e, "add_px": _add_p},
+                f"أغلق الدخول الأول عند <code>{round(price,2)}</code> وبقّي التعزيز مأمّن على <code>{t['sl']}</code>",
+            ))
+        elif _va == "CLOSE_ADD_KEEP_ENTRY":
+            t["leg2_open"] = False
+            _orig_e = float(t.get("orig_entry") or t["entry"])
+            _add_p = float(t.get("reentry_px") or t["reentry"])
+            _l2_mv = float(mgmt.get("leg2_mv", 0.0))
+            t["realized_usd"] += 0.5 * _l2_mv
+            t["realized_r"] += 0.5 * (_l2_mv / rk)
+            t["entry"] = _orig_e
+            t["rem"] = round(max(0.45, t["rem"] * 0.5), 2)
+            updates.append((
+                "CLOSE_ADD_KEEP_ENTRY", round(price, 2), round((_l2_mv * 2.0) / rk, 2), _l2_mv * 2.0,
+                {"new_sl": t["sl"], "orig_entry": _orig_e, "add_px": _add_p},
+                f"أغلق التعزيز على ربح عند <code>{round(price,2)}</code> وبقّي الدخول الأول",
+            ))
+        elif _va == "EXIT_ALL_REENTRY_PROFIT":
+            ex = round(price, 2)
+            mv_u = self._price_move_usd(t, ex)
+            tot_r = t["realized_r"] + t["rem"] * (mv_u / rk)
+            tot_usd = t["realized_usd"] + t["rem"] * mv_u
+            return updates, "REENTRY_PROFIT_EXIT", ex, tot_r, tot_usd
+        elif _va == "REENTRY_PROFIT":
+            t["reentry_profit_alerted"] = True
+            t["secured_be"] = True
+            _rp_mv = self._price_move_usd(t, price)
+            _rp_sl = float(mgmt.get("vip_sl") or (round(t["entry"] + 0.30, 2) if ib else round(t["entry"] - 0.30, 2)))
+            if (ib and _rp_sl > t["sl"]) or ((not ib) and _rp_sl < t["sl"]):
+                t["sl"] = _rp_sl
+            updates.append((
+                "REENTRY_PROFIT", round(price, 2), round((_rp_mv * 3.0) / rk, 2), _rp_mv * 3.0,
+                {"avg_entry": t["entry"], "new_sl": t["sl"], "hint": _vh},
+                f"كلها على ربح حالياً عند <code>{round(price,2)}</code> — تقدر تطلع أو أمّن على <code>{t['sl']}</code>",
+            ))
+        # [APEX_REENTRY_PROFIT_END]
 
         # 2) SL / BE / Trailing Stop Hit
         if (ib and low <= t["sl"]) or (not ib and high >= t["sl"]):
@@ -254,20 +449,24 @@ class TradeTracker:
             # 5) Early Break-Even Secure
             if mgmt["dynamic_secure"] and not t["tp1_hit"]:
                 t["secured_be"] = True
-                new_sl = round(t["entry"] + lock_usd, 2) if ib else round(t["entry"] - lock_usd, 2)
+                new_sl = float(mgmt.get("be_price") or (round(t["entry"] + lock_usd, 2) if ib else round(t["entry"] - lock_usd, 2)))
                 t["sl"] = new_sl
                 mv_u = self._price_move_usd(t, price)
-                updates.append(("EARLY_SECURE", round(price, 2), round(fav_r, 2), mv_u, {"new_sl": new_sl}, f"🛡️ تم تأمين الصفقة بعد وصولها +300 نقطة — نقل الستوب إلى <code>{new_sl}</code>"))
+                s_rsn = mgmt.get("secure_reason") or "تأمين ذكي"
+                updates.append(("EARLY_SECURE", round(price, 2), round(fav_r, 2), mv_u, {"new_sl": new_sl, "ai_reason": s_rsn}, f"🛡️ {s_rsn} — <code>{new_sl}</code>"))
 
             # 6) Dynamic Early Partial Profit Booking
-            if (mgmt["dynamic_book"] or retrace) and not t["dyn_booked"] and t["rem"] > 0.35:
+            if (mgmt["dynamic_book"] or retrace) and not t["dyn_booked"] and t["rem"] > 0.30:
                 t["dyn_booked"] = True; t["secured_be"] = True
-                bf = round(t["rem"] * 0.40, 2); mv_u = max(self._price_move_usd(t, price), 0.0)
+                ai_bp = float(mgmt.get("book_pct", 0.40))
+                bf = round(min(t["rem"] - 0.15, t["rem"] * ai_bp), 2)
+                mv_u = max(self._price_move_usd(t, price), 0.0)
                 t["realized_r"] += bf * (mv_u / rk); t["realized_usd"] += bf * mv_u
                 t["rem"] = round(t["rem"] - bf, 2)
-                new_sl = round(t["entry"] + max(lock_usd, 0.8), 2) if ib else round(t["entry"] - max(lock_usd, 0.8), 2)
+                new_sl = float(mgmt.get("be_price") or (round(t["entry"] + max(lock_usd, 0.8), 2) if ib else round(t["entry"] - max(lock_usd, 0.8), 2)))
                 t["sl"] = new_sl
-                updates.append(("DYNAMIC_BOOK", round(price, 2), round(t["realized_r"], 2), mv_u, {"new_sl": new_sl, "book_pct": int(bf * 100)}, f"💰 {mgmt['book_reason']} ({int(bf*100)}%) + تأمين <code>{new_sl}</code>"))
+                b_rsn = mgmt.get("book_reason") or "حجز أرباح ذكي"
+                updates.append(("DYNAMIC_BOOK", round(price, 2), round(t["realized_r"], 2), mv_u, {"new_sl": new_sl, "book_pct": max(15, int(round(bf * 100))), "ai_reason": b_rsn}, f"💰 {b_rsn} ({int(round(bf*100))}%) + تأمين <code>{new_sl}</code>"))
 
             # 7) TP1 Partial Booking + Secure
             if not t["tp1_hit"] and ((ib and high >= t["tp1"]) or (not ib and low <= t["tp1"])):
@@ -292,7 +491,7 @@ class TradeTracker:
 
             # 9) Dynamic Trailing Stop after TP1
             if t["tp1_hit"]:
-                trail_d = float(t.get("trail_dist_usd", 2.80))
+                trail_d = float(mgmt.get("ai_trail_dist") or t.get("trail_dist_usd", 2.80))
                 cand_sl = round(high - trail_d, 2) if ib else round(low + trail_d, 2)
                 if (cand_sl >= t["sl"] + config.TRAIL_STEP_USD) if ib else (cand_sl <= t["sl"] - config.TRAIL_STEP_USD):
                     t["sl"] = cand_sl; t["trail_active"] = True
@@ -318,8 +517,13 @@ class TradeTracker:
 
         keep_live = []
         for t in self.live_trades:
+            if price <= 0 or abs(price - float(t["entry"])) / max(float(t["entry"]), 1.0) > 0.04 or (high - low) > max(35.0, float(t["risk"]) * 6.5):
+                print(f"[SPIKE_GUARD] Ignored glitch tick px={price} h={high} l={low}", flush=True)
+                keep_live.append(t)
+                continue
             is_priv = bool(t.get("is_training", False)) or stealth
             updates, st, ex, tot_r, tot_usd = self._step_position(t, price, high, low, council, council_res, max_hold_min, now)
+            pass  # [OKX_REMOVED]
             for u_st, u_px, u_r, u_usd, u_meta, u_note in updates:
                 relay.emit({
                     "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
@@ -346,6 +550,7 @@ class TradeTracker:
             else:
                 keep_live.append(t)
         self.live_trades = keep_live
+        self._save_live_state()
 
         keep_tr = []
         for t in self.training_trades:
@@ -552,9 +757,11 @@ def run_engine() -> None:
         except KeyboardInterrupt:
             break
         except Exception as e:
-            print(f"[LOOP_ERR] {e}", flush=True)
+            print(f"[LOOP_ERR] {e} | " + " / ".join(traceback.format_exc().strip().splitlines()[-3:]), flush=True)
         time.sleep(config.SCAN_INTERVAL_SEC)
 
 
 if __name__ == "__main__":
     run_engine()
+
+# [APEX_UPGRADE_V30]

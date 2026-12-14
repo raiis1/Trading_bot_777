@@ -142,7 +142,11 @@ class ApexDNABrain:
         }
         self._init_db(); self._load_state(); self._ensure_population()
 
-    def _conn(self) -> sqlite3.Connection: return sqlite3.connect(self.db_path)
+    def _conn(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.db_path, timeout=15)
+        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
+        return c
 
     def _init_db(self) -> None:
         with self._conn() as c:
@@ -336,6 +340,8 @@ class ApexDNABrain:
         elif out == "LOSS": self.loss_memory = (self.loss_memory + [signed])[-250:]
         with self._conn() as c:
             c.execute("INSERT INTO experience_memory (ts_utc, regime, outcome, pnl_r, vec_json) VALUES (?,?,?,?,?)", (datetime.now(timezone.utc).isoformat(), regime, out, float(pnl_r), json.dumps(signed.tolist())))
+            if int(self.meta.get("online_updates", 0)) % 50 == 0:
+                c.execute("DELETE FROM experience_memory WHERE id NOT IN (SELECT id FROM experience_memory ORDER BY id DESC LIMIT 2000)")
 
         self.meta["online_updates"] = int(self.meta.get("online_updates", 0)) + 1
         if is_training: self.meta["training_trades_done"] = int(self.meta.get("training_trades_done", 0)) + 1
@@ -350,7 +356,9 @@ class ApexDNABrain:
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if len(pool) < 3: self._ensure_population(); return None
         pool.sort(key=lambda g: 0.55 * (g.alpha / max(g.alpha + g.beta, 1.0)) + 0.45 * (np.clip(g.expectancy(), -1.5, 2.5) / 2.0) - 0.28 * max(0, g.consec_losses - 1), reverse=True)
-        p1, p2, worst = pool[0], pool[1], pool[-1]
+        p1, p2 = pool[0], pool[1]
+        mature = [g for g in pool[2:] if g.trades >= 2]
+        worst = mature[-1] if mature else pool[-1]
         ng = int(self.meta.get("generation", 1)) + 1
         self.meta["generation"] = ng; self.meta["invented_count"] = int(self.meta.get("invented_count", 0)) + 1
         pick = self.rng.random(N_FEATURES) < 0.62
@@ -408,3 +416,5 @@ class ApexDNABrain:
     def best_strategy_summary(self) -> str:
         top = self.top_strategies(1)
         return f"{top[0]['name']} ({top[0]['logic_ar']} | {top[0]['total_r']:+.2f}R)" if top else "-"
+
+# [APEX_UPGRADE_V30]
