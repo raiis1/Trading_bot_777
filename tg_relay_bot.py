@@ -114,7 +114,8 @@ class ACLStore:
 
 ACL = ACLStore(ACL_DB)
 if not ACL.get_setting("channel_enabled"): ACL.set_setting("channel_enabled", "1")
-if not ACL.get_setting("notify_owner_training"): ACL.set_setting("notify_owner_training", "1")
+if not ACL.get_setting("notify_owner_training"): ACL.set_setting("notify_owner_training", "0")
+if not ACL.get_setting("private_signals"): ACL.set_setting("private_signals", "0")
 
 LOCK = threading.Lock()
 ST: Dict[str, Any] = {"paused": False, "sent": 0, "last": "لا يوجد", "eng": {}, "pending_input": {}, "cmd_queue": []}
@@ -405,14 +406,17 @@ def broadcast_dual(ev: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
     detailed_msg = fmt_owner_detailed(ev)
     bilingual_msg = fmt_channel_bilingual(ev)
 
-    # 1) Owner + Admins get FULL details
-    admin_targets = [OWNER_ID]
-    for a in ACL.list_role("admin"):
-        if a["user_id"] not in admin_targets:
-            admin_targets.append(a["user_id"])
+    # 1) Private DM Signals to Owner/Admins (disabled by default -> channels only)
+    send_priv_sig = (ACL.get_setting("private_signals", "0") == "1")
+    admin_targets = []
+    if send_priv_sig:
+        admin_targets.append(OWNER_ID)
+        for a in ACL.list_role("admin"):
+            if a["user_id"] not in admin_targets:
+                admin_targets.append(a["user_id"])
 
     first_res = {"ok": False}
-    if detailed_msg:
+    if detailed_msg and admin_targets:
         for cid in admin_targets:
             rep_mid = ACL.get_trade_msg(tuid, cid) if etype == "TRADE_UPDATE" else None
             r = tg_send(cid, detailed_msg, reply_to=rep_mid)
@@ -434,6 +438,8 @@ def broadcast_dual(ev: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
         if CHANNEL_ID and ACL.get_setting("channel_enabled", "1") == "1":
             rep_mid = ACL.get_trade_msg(tuid, CHANNEL_ID) if etype == "TRADE_UPDATE" else None
             r = tg_send(CHANNEL_ID, bilingual_msg, reply_to=rep_mid)
+            if r.get("ok") and not first_res.get("ok"):
+                first_res = r
             if etype == "SIGNAL_OPEN" and r.get("ok"):
                 ACL.save_trade_msg(tuid, CHANNEL_ID, int(r["result"]["message_id"]))
 
@@ -452,10 +458,10 @@ def dispatch_event(ev: Dict[str, Any]) -> Dict[str, Any]:
         msg = fmt_owner_detailed(ev)
         return tg_send(int(ev.get("chat_id") or OWNER_ID), msg) if msg else {"ok": True}
 
-    # Unpublished Training Trade -> STRICTLY Owner only (never Channel/Viewers)
+    # Unpublished Training Trade -> Never Channel/Viewers; Owner only if private_signals enabled or explicit chat_id
     if bool(ev.get("is_training", False)):
         msg = fmt_owner_detailed(ev)
-        if msg and (ACL.get_setting("notify_owner_training", "1") == "1" or ev.get("chat_id")):
+        if msg and (ev.get("chat_id") or (ACL.get_setting("private_signals", "0") == "1" and ACL.get_setting("notify_owner_training", "0") == "1")):
             return tg_send(int(ev.get("chat_id") or OWNER_ID), msg)
         return {"ok": True, "silent_training": True}
 
@@ -931,7 +937,8 @@ def _apr_install_hooks():
         return
 
     def _wrapped_tg_send(chat_id, text, *args, **kwargs):
-        if _apr_is_report_text(text):
+        cid_s = str(chat_id or "").strip()
+        if _apr_is_report_text(text) and not (cid_s.startswith("@") or cid_s.startswith("-100")):
             owner_id = globals().get("OWNER_ID")
             try:
                 is_owner = (owner_id is not None) and (int(str(chat_id).strip()) == int(owner_id))
@@ -1023,3 +1030,5 @@ if __name__ == "__main__":
     ThreadingHTTPServer((RELAY_HOST, RELAY_PORT), RelayHTTPHandler).serve_forever()
 
 # [APEX_UPGRADE_PART2_V30]
+
+# [APEX_UPGRADE_V32_DAY2]

@@ -1436,7 +1436,7 @@ def view_admin(uid: int, username: str = "", notice: str = ""):
         ],
         [
             {"text": f"📌 اشتراك إجباري: {'🟢' if fsub else '⏸️'}", "callback_data": "apexui:tog_fsub"},
-            {"text": f"📋 تقرير يومي: {'🟢' if dl_on else '⏸️'}", "callback_data": "apexui:tog_daily"},
+            {"text": f"📩 صفقات بالخاص: {'🟢' if get_setting('private_signals','0')=='1' else '🔕'}", "callback_data": "apexui:tog_priv_sig"},
         ],
         [
             {"text": "💎 إدارة VIP التوصيات", "callback_data": "apexui:vips"},
@@ -2106,6 +2106,18 @@ def _safe_handle_ui(u: dict):
                 pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ تم التحديث"})
                 t, kb = view_admin(uid, uname, "تم تحديث الاشتراك الإجباري ✅")
                 _edit_or_send(cid, mid, t, kb)
+            elif data == "apexui:tog_priv_sig" and is_admin(uid, uname):
+                nv = "0" if get_setting("private_signals", "0") == "1" else "1"
+                set_setting("private_signals", nv)
+                acl_obj = STATE.get("acl")
+                if acl_obj and hasattr(acl_obj, "set_setting"):
+                    try:
+                        acl_obj.set_setting("private_signals", nv)
+                    except Exception:
+                        pass
+                pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🟢 الصفقات بالخاص: مفعّلة" if nv == "1" else "🔕 الصفقات بالخاص: متوقفة (للقنوات فقط)"})
+                t, kb = view_admin(uid, uname, "تم تفعيل الصفقات بالخاص 🟢" if nv == "1" else "تم إيقاف الصفقات بالخاص — البث للقنوات فقط 🔕")
+                _edit_or_send(cid, mid, t, kb)
             elif data == "apexui:tog_daily" and is_admin(uid, uname):
                 nv = "0" if get_setting("daily_auto", "1") == "1" else "1"
                 set_setting("daily_auto", nv)
@@ -2680,7 +2692,11 @@ def dispatch_signal_card(ev: dict, to_channel: bool = True, to_vips: bool = True
             vip_cfg = CHM.get_channel_cfg("public")
         card_html, is_open = CHM.format_signal_for_channel(ev, vip_cfg, FUSION)
         if card_html:
-            recipients = list(dict.fromkeys(list_active_vip_ids() + list(get_owner_ids())))
+            allow_owner_dm = (get_setting("private_signals", "0") == "1")
+            owner_set = set() if allow_owner_dm else get_owner_ids()
+            recipients = [u for u in list_active_vip_ids() if u not in owner_set]
+            if allow_owner_dm:
+                recipients = list(dict.fromkeys(recipients + list(get_owner_ids())))
             for uid in recipients:
                 uk = str(uid)
                 if uk in already_sent or is_banned(uid):
@@ -2706,8 +2722,7 @@ def publish_period_report(period: str = "daily", target: str = "both") -> dict:
         cfg = CHM.get_channel_cfg(slot)
         cid = (cfg.get("chat_id") or "").strip()
         if not cid:
-            continue
-        if target == "both" and not cfg.get("reports_enabled", True):
+            res["errors"].append(f"{slot}: غير مربوطة")
             continue
         txt = CHM.build_period_report_text(period, cfg)
         r = _send_to_channel(cfg, txt)
@@ -2847,45 +2862,83 @@ def view_channel_settings(slot: str, notice: str = ""):
     return txt, {"inline_keyboard": rows}
 
 
+def _rep_dest_label(dest: str) -> str:
+    return {
+        "vip": "💎 القناة الخاصة (VIP) فقط",
+        "public": "🌐 القناة العامة فقط",
+        "both": "🚀 القناتين (العامة + VIP)",
+    }.get(dest, "🚀 القناتين (العامة + VIP)")
+
+
 def view_reports_center(period: str = "daily", uid: int = 0, uname: str = "", notice: str = ""):
     sync_engine_log()
     period = period if period in ("daily", "weekly", "monthly") else "daily"
-    rep_txt = CHM.build_period_report_text(period, CHM.get_channel_cfg("public"))
-    d_auto = get_setting("daily_auto", "1") == "1"
-    w_auto = get_setting("weekly_auto", "1") == "1"
-    m_auto = get_setting("monthly_auto", "1") == "1"
+    pub_cfg = CHM.get_channel_cfg("public")
+    vip_cfg = CHM.get_channel_cfg("vip")
+    cur_dest = get_setting(f"rep_dest_{period}", "both")
+    prev_cfg = vip_cfg if (cur_dest == "vip" and vip_cfg.get("chat_id")) else pub_cfg
+    rep_txt = CHM.build_period_report_text(period, prev_cfg)
+
     all_auto = get_setting("reports_master", "1") == "1"
+    p_meta = [
+        ("daily", "📅 التقرير اليومي", get_setting("daily_auto", "1") == "1" and all_auto, get_setting("rep_dest_daily", "both")),
+        ("weekly", "📆 التقرير الأسبوعي", get_setting("weekly_auto", "1") == "1" and all_auto, get_setting("rep_dest_weekly", "both")),
+        ("monthly", "🗓️ التقرير الشهري", get_setting("monthly_auto", "1") == "1" and all_auto, get_setting("rep_dest_monthly", "both")),
+    ]
+    cur_on = get_setting(f"{period}_auto", "1") == "1" and all_auto
+    per_ar = {"daily": "اليومي", "weekly": "الأسبوعي", "monthly": "الشهري"}[period]
     note_b = f"\n✨ <i>{html.escape(notice)}</i>\n" if notice else ""
+
+    sched_lines = [
+        f"• <b>{lbl}:</b> {'🟢 مفعّل' if on else '⏸️ متوقف'} ← <b>{_rep_dest_label(dst)}</b>"
+        for _, lbl, on, dst in p_meta
+    ]
+    vip_warn = ""
+    if not vip_cfg.get("chat_id") and any(d in ("vip", "both") for _, _, _, d in p_meta):
+        vip_warn = "\n⚠️ <i>ملاحظة: قناة VIP غير مربوطة بعد — اربطها من إدارة القنوات.</i>"
 
     txt = (
         f"{rep_txt}\n"
         "━━━━━━━━━━━━━━━━━━━━"
         f"{note_b}\n"
-        f"🤖 <b>النشر التلقائي:</b> {'🟢 مفعّل' if all_auto else '🔴 معطّل بالكامل'} "
-        f"(يومي {'🟢' if d_auto else '⏸️'} • أسبوعي {'🟢' if w_auto else '⏸️'} • شهري {'🟢' if m_auto else '⏸️'})"
+        "⚙️ <b>وجهة وجدول التقارير التلقائية:</b>\n"
+        + "\n".join(sched_lines)
+        + vip_warn
     )
+
     rows = [
         [
-            {"text": ("✅ " if period == "daily" else "📅 ") + "يومي", "callback_data": "apexui:rep:daily"},
-            {"text": ("✅ " if period == "weekly" else "📆 ") + "أسبوعي", "callback_data": "apexui:rep:weekly"},
-            {"text": ("✅ " if period == "monthly" else "🗓️ ") + "شهري", "callback_data": "apexui:rep:monthly"},
+            {"text": ("✅ 📅 " if period == "daily" else "📅 ") + "اليومي", "callback_data": "apexui:rep:daily"},
+            {"text": ("✅ 📆 " if period == "weekly" else "📆 ") + "الأسبوعي", "callback_data": "apexui:rep:weekly"},
+            {"text": ("✅ 🗓️ " if period == "monthly" else "🗓️ ") + "شهري", "callback_data": "apexui:rep:monthly"},
         ]
     ]
     if is_admin(uid, uname):
         rows.extend([
             [
-                {"text": "📢 نشر بالعامة", "callback_data": f"apexui:pubrep:{period}:public"},
-                {"text": "💎 نشر بالـ VIP", "callback_data": f"apexui:pubrep:{period}:vip"},
-                {"text": "🚀 بالاثنتين", "callback_data": f"apexui:pubrep:{period}:both"},
+                {"text": ("✅ " if cur_dest == "vip" else "") + f"💎 {per_ar}: الخاصة فقط", "callback_data": f"apexui:repdest:{period}:vip"},
+                {"text": ("✅ " if cur_dest == "public" else "") + f"🌐 {per_ar}: العامة فقط", "callback_data": f"apexui:repdest:{period}:public"},
             ],
-            [{"text": f"🤖 التلقائي العام: {'🟢 مفعّل' if all_auto else '🔴 معطّل'}", "callback_data": f"apexui:reptog:reports_master:{period}"}],
             [
-                {"text": f"📅 يومي: {'🟢' if d_auto else '⏸️'}", "callback_data": f"apexui:reptog:daily_auto:{period}"},
-                {"text": f"📆 أسبوعي: {'🟢' if w_auto else '⏸️'}", "callback_data": f"apexui:reptog:weekly_auto:{period}"},
-                {"text": f"🗓️ شهري: {'🟢' if m_auto else '⏸️'}", "callback_data": f"apexui:reptog:monthly_auto:{period}"},
+                {"text": ("✅ " if cur_dest == "both" else "") + f"🚀 {per_ar}: القناتين معاً", "callback_data": f"apexui:repdest:{period}:both"},
+                {"text": f"🤖 تلقائي {per_ar}: {'🟢 مفعّل' if cur_on else '⏸️ متوقف'}", "callback_data": f"apexui:reptog:{period}_auto:{period}"},
+            ],
+            [
+                {"text": "💎 الكل للخاصة فقط", "callback_data": "apexui:repdest_all:vip"},
+                {"text": "🌐 الكل للعامة فقط", "callback_data": "apexui:repdest_all:public"},
+                {"text": "🚀 الكل للاثنتين", "callback_data": "apexui:repdest_all:both"},
+            ],
+            [
+                {"text": f"📤 نشر {per_ar} الآن ({_rep_dest_label(cur_dest).split('(')[0].strip()})", "callback_data": f"apexui:pubrep:{period}:{cur_dest}"},
             ],
         ])
-    rows.append([{"text": "🔄 تحديث", "callback_data": f"apexui:rep:{period}"}, {"text": "🏠 الرئيسية", "callback_data": "apexui:home"}])
+        if not vip_cfg.get("chat_id"):
+            rows.append([{"text": "➕ ربط قناة VIP الخاصة الآن", "callback_data": "apexui:ask:set_ch_vip"}])
+    rows.append([
+        {"text": "📢 إدارة القنوات", "callback_data": "apexui:channels"},
+        {"text": "🔄 تحديث", "callback_data": f"apexui:rep:{period}"},
+        {"text": "🏠 الرئيسية", "callback_data": "apexui:home"},
+    ])
     return txt, {"inline_keyboard": rows}
 
 
@@ -3077,11 +3130,45 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            if data.startswith("apexui:repdest:") and is_admin(uid, uname):
+                _, _, period, dest = data.split(":")
+                if period in ("daily", "weekly", "monthly") and dest in ("vip", "public", "both"):
+                    set_setting(f"rep_dest_{period}", dest)
+                    set_setting(f"{period}_auto", "1")
+                    set_setting("reports_master", "1")
+                    all_d = [get_setting(f"rep_dest_{p}", "both") for p in ("daily", "weekly", "monthly")]
+                    CHM.update_channel_cfg("public", reports_enabled=any(x in ("public", "both") for x in all_d))
+                    CHM.update_channel_cfg("vip", reports_enabled=any(x in ("vip", "both") for x in all_d))
+                    per_ar = {"daily": "اليومي", "weekly": "الأسبوعي", "monthly": "الشهري"}[period]
+                    lbl = _rep_dest_label(dest)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"✅ {per_ar}: {lbl}"})
+                    t, kb = view_reports_center(period, uid, uname, f"تم ضبط التقرير {per_ar} ← {lbl} ✅")
+                    _edit_or_send(cid, mid, t, kb)
+                return
+
+            if data.startswith("apexui:repdest_all:") and is_admin(uid, uname):
+                dest = data.split(":")[2]
+                if dest in ("vip", "public", "both"):
+                    for p_k in ("daily", "weekly", "monthly"):
+                        set_setting(f"rep_dest_{p_k}", dest)
+                        set_setting(f"{p_k}_auto", "1")
+                    set_setting("reports_master", "1")
+                    CHM.update_channel_cfg("public", reports_enabled=(dest in ("public", "both")))
+                    CHM.update_channel_cfg("vip", reports_enabled=(dest in ("vip", "both")))
+                    lbl = _rep_dest_label(dest)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"✅ الكل: {lbl}"})
+                    t, kb = view_reports_center("daily", uid, uname, f"تم ضبط جميع التقارير (يومي/أسبوعي/شهري) ← {lbl} ✅")
+                    _edit_or_send(cid, mid, t, kb)
+                return
+
             if data.startswith("apexui:reptog:") and is_admin(uid, uname):
                 _, _, key, period = data.split(":")
-                set_setting(key, "0" if get_setting(key, "1") == "1" else "1")
+                nv = "0" if get_setting(key, "1") == "1" else "1"
+                set_setting(key, nv)
+                if nv == "1":
+                    set_setting("reports_master", "1")
                 pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ تم التحديث"})
-                t, kb = view_reports_center(period, uid, uname, "تم تحديث إعداد التقارير التلقائية ✅")
+                t, kb = view_reports_center(period, uid, uname, "تم تحديث حالة النشر التلقائي ✅")
                 _edit_or_send(cid, mid, t, kb); return
 
             if data == "apexui:lastsig" and is_admin(uid, uname):
@@ -3216,20 +3303,20 @@ def _v29_reports_scheduler():
             if now_dt.hour == 23 and now_dt.minute >= 54:
                 if get_setting("daily_auto", "1") == "1" and get_setting("v29_daily_sent", "") != today:
                     if CHM.fetch_period_stats("daily")["total"] > 0:
-                        publish_period_report("daily", "both")
+                        publish_period_report("daily", get_setting("rep_dest_daily", "both"))
                         set_setting("v29_daily_sent", today)
                         set_setting("last_daily_sent", today)
                         STATE["last_daily_date"] = today
                 wk_key = now_dt.strftime("%Y-W%W")
                 if now_dt.weekday() == 4 and get_setting("weekly_auto", "1") == "1" and get_setting("v29_weekly_sent", "") != wk_key:
                     if CHM.fetch_period_stats("weekly")["total"] > 0:
-                        publish_period_report("weekly", "both")
+                        publish_period_report("weekly", get_setting("rep_dest_weekly", "both"))
                         set_setting("v29_weekly_sent", wk_key)
                 tomorrow = now_dt + datetime.timedelta(days=1)
                 mo_key = now_dt.strftime("%Y-%m")
                 if tomorrow.day == 1 and get_setting("monthly_auto", "1") == "1" and get_setting("v29_monthly_sent", "") != mo_key:
                     if CHM.fetch_period_stats("monthly")["total"] > 0:
-                        publish_period_report("monthly", "both")
+                        publish_period_report("monthly", get_setting("rep_dest_monthly", "both"))
                         set_setting("v29_monthly_sent", mo_key)
         except Exception:
             pass
@@ -3322,3 +3409,5 @@ def install(ns: dict):
 # [APEX_UPGRADE_V30]
 
 # [APEX_UPGRADE_V31_DAY1]
+
+# [APEX_UPGRADE_V32_DAY2]

@@ -140,7 +140,8 @@ def _init():
      if nt!=pl["text"]:
       pl["text"]=nt
       _put_payload(k,pl,mode)
-     if ep=="sendMessage" and any(x in pl["text"] for x in _K) and not pl.get("reply_markup"):
+     _dst_c=str(pl.get("chat_id") or "").strip()
+     if ep=="sendMessage" and any(x in pl["text"] for x in _K) and not pl.get("reply_markup") and not (_dst_c.startswith("@") or _dst_c.startswith("-100")):
       oid=_oid()
       if oid is not None:
        ft=_fr(pl["text"]);sg=hashlib.md5(ft.encode()).hexdigest();nw=time.time()
@@ -199,3 +200,5 @@ _init();threading.Thread(target=_sc,daemon=True).start()
 print("[PRIV_REP_GUARD] ACTIVE (Weekend UI + Spot Bid + Private Pin Reports)", flush=True)
 
 # [APEX_UPGRADE_PART2_V30]
+
+# [APEX_UPGRADE_V32_DAY2]
