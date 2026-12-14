@@ -1278,3 +1278,89 @@ _install_vip_profit_shield()
 # [APEX_UPGRADE_V30]
 
 # [APEX_UPGRADE_V31_DAY1]
+
+# [APEX_UPGRADE_V36_ELITE]
+def _v36_install_council_elite():
+    if getattr(SupremeCouncil16.deliberate, "_v36_wrapped", False):
+        return
+    _orig_delib = SupremeCouncil16.deliberate
+
+    def _v36_deliberate(self, m1, m5, *args, **kwargs):
+        res = _orig_delib(self, m1, m5, *args, **kwargs)
+        try:
+            if not isinstance(res, dict) or res.get("veto"):
+                return res
+            side = res.get("side")
+            if side not in ("BUY", "SELL"):
+                return res
+            agree_pct = float(res.get("agree_pct", 0.0))
+            reports = res.get("reports") or {}
+            notes = []
+            try:
+                c1, h1, l1 = m1["close"], m1["high"], m1["low"]
+                if len(c1) >= 15:
+                    a1 = float(max(np.mean(h1[-14:] - l1[-14:]), 0.45))
+                    imp3 = float(c1[-1] - c1[-4]) / a1
+                    if (side == "BUY" and imp3 > 1.45) or (side == "SELL" and imp3 < -1.45):
+                        agree_pct -= 6.5
+                        notes.append("⚠️ تمدد سعري مفاجئ (-6.5%)")
+            except Exception:
+                pass
+            try:
+                o_l, h_l, l_l, c_l = float(m1["open"][-1]), float(m1["high"][-1]), float(m1["low"][-1]), float(m1["close"][-1])
+                body = max(abs(c_l - o_l), 0.08)
+                up_w = h_l - max(o_l, c_l)
+                dn_w = min(o_l, c_l) - l_l
+                trap_v = float(reports.get("liquidity_trap", {}).get("vote", 0.0))
+                if side == "BUY":
+                    if dn_w >= body * 1.6 and trap_v >= 0.25:
+                        agree_pct += 3.5
+                        notes.append("🦈 تأكيد ذيل سيولة صاعد (+3.5%)")
+                    elif up_w >= body * 1.8 and c_l < o_l:
+                        agree_pct -= 5.0
+                        notes.append("⚠️ رفض علوي قوي (-5%)")
+                else:
+                    if up_w >= body * 1.6 and trap_v <= -0.25:
+                        agree_pct += 3.5
+                        notes.append("🦈 تأكيد ذيل سيولة هابط (+3.5%)")
+                    elif dn_w >= body * 1.8 and c_l > o_l:
+                        agree_pct -= 5.0
+                        notes.append("⚠️ رفض سفلي قوي (-5%)")
+            except Exception:
+                pass
+            try:
+                hr = int(res.get("hour_utc", datetime.now(timezone.utc).hour))
+                hs = (getattr(self, "hour_stats", None) or {}).get(hr)
+                if hs and int(hs.get("trades", 0)) >= 5:
+                    wr = float(hs.get("wins", 0)) / max(int(hs["trades"]), 1)
+                    if wr < 0.28 and float(hs.get("total_r", 0.0)) < -1.0:
+                        agree_pct -= 8.0
+                        notes.append(f"🚫 ساعة عالية الخطورة ({wr*100:.0f}% | -8%)")
+            except Exception:
+                pass
+            agree_pct = round(float(np.clip(agree_pct, 0.0, 99.5)), 1)
+            try:
+                p = self.policy
+                today_code = float(datetime.now(timezone.utc).strftime("%Y%m%d"))
+                if float(p.get("daily_r_day", 0.0)) != today_code:
+                    p["daily_r_day"] = today_code
+                    p["daily_live_r"] = 0.0
+                if float(p.get("daily_live_r", 0.0)) <= -3.5:
+                    h1_b = str(res.get("h1_bias") or "NEUTRAL")
+                    res["risk_pct"] = 0.35
+                    if agree_pct < 82.0 or (h1_b in ("BUY", "SELL") and h1_b != side):
+                        agree_pct = round(min(agree_pct, 52.0), 1)
+                        notes.append("🧯 وضع حماية التراجع اليومي (-3.5R)")
+            except Exception:
+                pass
+            res["agree_pct"] = agree_pct
+            if notes and isinstance(res.get("summary_lines"), list):
+                res["summary_lines"] = notes + res["summary_lines"]
+        except Exception:
+            pass
+        return res
+
+    _v36_deliberate._v36_wrapped = True
+    SupremeCouncil16.deliberate = _v36_deliberate
+
+_v36_install_council_elite()

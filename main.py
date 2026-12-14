@@ -340,7 +340,16 @@ class TradeTracker:
                     t["reentry_px"] = t["reentry"]
                     t["leg1_open"] = True
                     t["leg2_open"] = True
-                    t["entry"] = round((t["entry"] + 2.0 * t["reentry"]) / 3.0, 2)
+                    _old_avg_re = float(t["entry"])
+                    t["entry"] = round((_old_avg_re + 2.0 * t["reentry"]) / 3.0, 2)
+                    _shift_tp = abs(_old_avg_re - t["entry"]) * 0.65
+                    if _shift_tp >= 0.40:
+                        if t.get("side") == "BUY":
+                            t["tp1"] = round(max(t["entry"] + 2.8, float(t["tp1"]) - _shift_tp), 2)
+                            t["tp2"] = round(max(t["tp1"] + 2.5, float(t["tp2"]) - _shift_tp * 0.7), 2)
+                        else:
+                            t["tp1"] = round(min(t["entry"] - 2.8, float(t["tp1"]) + _shift_tp), 2)
+                            t["tp2"] = round(min(t["tp1"] - 2.5, float(t["tp2"]) + _shift_tp * 0.7), 2)
                     updates.append(("REENTRY_FILLED", t["reentry"], 0.0, 0.0, {"avg_entry": t["entry"]}, f"⚡ موافقة الخبراء على التعزيز — متوسط الدخول الجديد: <code>{t['entry']}</code>"))
                 else:
                     t["reentry_vetoed"] = True
@@ -570,6 +579,14 @@ class TradeTracker:
                     "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": note, "is_training": is_priv,
                 })
                 print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({calc_pips(tot_usd):+d} pips | {tot_r:+.2f}R) | {ci['lessons']}", flush=True)
+                if not is_priv:
+                    import datetime as _dt36
+                    _dcode = float(_dt36.datetime.now(_dt36.timezone.utc).strftime("%Y%m%d"))
+                    if float(council.policy.get("daily_r_day", 0.0)) != _dcode:
+                        council.policy["daily_r_day"] = _dcode
+                        council.policy["daily_live_r"] = 0.0
+                    council.policy["daily_live_r"] = round(float(council.policy.get("daily_live_r", 0.0)) + float(tot_r), 3)
+                    council._save_policy()
                 if st == "SL_HIT" and not is_priv:
                     self.autopsy_watchlist = (self.autopsy_watchlist + [{
                         "trade_uid": t["trade_uid"], "side": t["side"], "entry": t["entry"],
@@ -796,3 +813,5 @@ if __name__ == "__main__":
 # [APEX_UPGRADE_V30]
 
 # [APEX_UPGRADE_V31_DAY1]
+
+# [APEX_UPGRADE_V36_ELITE]

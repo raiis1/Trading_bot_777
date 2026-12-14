@@ -56,6 +56,18 @@ class MarketFeed:
                             self.last_spread = round(max(0.0, ask - bid), 2)
                             self.last_spread_ts = now
                             self.last_latency_ms = round((time.perf_counter() - _t0) * 1000.0, 1)
+                            if (now - getattr(self, "_quorum_ts", 0.0) >= 60.0) or (self._last_spot is not None and abs(mid - self._last_spot) > 4.0):
+                                self._quorum_ts = now
+                                try:
+                                    rq = self.session.get("https://api.gold-api.com/price/XAU", timeout=3)
+                                    if rq.status_code == 200:
+                                        qpx = float((rq.json() or {}).get("price", 0.0))
+                                        if 1000.0 < qpx < 20000.0 and abs(mid - qpx) > 6.5:
+                                            print(f"[QUORUM_GUARD] Rejected outlier tick SQ={mid} vs GoldAPI={qpx}", flush=True)
+                                            if self._last_spot is not None:
+                                                return self._last_spot, f"{self._last_spot_src} (quorum-hold)"
+                                except Exception:
+                                    pass
                             self._last_spot, self._last_spot_src, self._last_spot_ts = mid, "Swissquote-MT5", now
                             try:
                                 import json as _json, pathlib as _pl
@@ -339,3 +351,5 @@ _amg_install_market_guard()
 # [APEX_UPGRADE_PART2_V30]
 
 # [APEX_UPGRADE_V31_DAY1]
+
+# [APEX_UPGRADE_V36_ELITE]

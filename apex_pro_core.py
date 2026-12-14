@@ -3411,3 +3411,93 @@ def install(ns: dict):
 # [APEX_UPGRADE_V31_DAY1]
 
 # [APEX_UPGRADE_V32_DAY2]
+
+# [APEX_UPGRADE_V36_ELITE]
+def _v36_institutional_kpis() -> str:
+    try:
+        with _db() as c:
+            rows = c.execute("SELECT ts, pips, r_mult FROM trades").fetchall()
+        if not rows:
+            return ""
+        gw = sum(float(p) for _, p, _ in rows if float(p or 0) > 0)
+        gl = abs(sum(float(p) for _, p, _ in rows if float(p or 0) < 0))
+        pf = (gw / gl) if gl > 0 else gw
+        exp_p = sum(float(p or 0) for _, p, _ in rows) / max(len(rows), 1)
+        sess_map = {"آسيا": 0.0, "لندن": 0.0, "التداخل": 0.0, "نيويورك": 0.0}
+        for ts_s, p_v, _ in rows:
+            try:
+                hr_bg = int(str(ts_s).split()[1].split(":")[0])
+                hr_utc = (hr_bg - 3) % 24
+                sk = "آسيا" if hr_utc < 7 else ("لندن" if hr_utc < 12 else ("التداخل" if hr_utc < 16 else "نيويورك"))
+                sess_map[sk] += float(p_v or 0.0)
+            except Exception:
+                pass
+        best_s, best_v = max(sess_map.items(), key=lambda kv: kv[1])
+        return (
+            f"• عامل الربح (PF): <code>{pf:.2f}</code> | متوسط الصفقة: <code>{exp_p:+.1f}p</code>\n"
+            f"• أقوى جلسة: <b>{best_s}</b> (<code>{best_v:+.0f} pips</code>)\n"
+        )
+    except Exception:
+        return ""
+
+def _v36_extra_health_lines() -> str:
+    lines = []
+    try:
+        dbp = _find_dna_db()
+        if dbp and dbp.exists():
+            with sqlite3.connect(str(dbp), timeout=3) as c:
+                r = c.execute("SELECT v FROM securing_policy WHERE k='daily_live_r'").fetchone()
+                if r:
+                    dr = float(r[0])
+                    st_dd = "🛡️ وضع حماية رأس المال" if dr <= -3.5 else "🟢 طبيعي"
+                    lines.append(f"🧯 <b>حارس التراجع اليومي:</b> <code>{dr:+.2f}R</code> ({st_dd})")
+    except Exception:
+        pass
+    try:
+        import subprocess as _sp36
+        rev = _sp36.check_output(["git", "-C", str(BOT_DIR), "rev-parse", "--short", "HEAD"], timeout=2).decode().strip()
+        lines.append(f"🐙 <b>مزامنة GitHub:</b> <code>#{rev}</code> ✅")
+    except Exception:
+        pass
+    return ("\n".join(lines) + "\n") if lines else ""
+
+if not getattr(view_stats, '_v36_wrapped', False):
+    _v36_orig_view_stats = view_stats
+    def view_stats(uid: int = 0, uname: str = ""):
+        txt, kb = _v36_orig_view_stats(uid, uname)
+        kpi = _v36_institutional_kpis()
+        if kpi and "عامل الربح" not in txt:
+            if "• أفضل صفقة:" in txt:
+                txt = txt.replace("• أفضل صفقة:", kpi + "• أفضل صفقة:", 1)
+            else:
+                txt = txt + "\n" + kpi.rstrip("\n")
+        return txt, kb
+    view_stats._v36_wrapped = True
+
+if not getattr(view_health, '_v36_wrapped', False):
+    _v36_orig_view_health = view_health
+    def view_health():
+        txt, kb = _v36_orig_view_health()
+        extra = _v36_extra_health_lines()
+        if extra and "حارس التراجع اليومي" not in txt:
+            if "🌐 " in txt:
+                txt = txt.replace("🌐 ", extra + "🌐 ", 1)
+            else:
+                txt = txt + "\n" + extra.rstrip("\n")
+        return txt, kb
+    view_health._v36_wrapped = True
+
+def _v36_auto_maint_loop():
+    while True:
+        time.sleep(1800)
+        try:
+            with _db() as c:
+                c.execute("PRAGMA optimize")
+                c.commit()
+            if ENGINE_LOG.exists() and ENGINE_LOG.stat().st_size > 2097152:
+                tail_lines = ENGINE_LOG.read_text("utf-8", "ignore").splitlines()[-1500:]
+                ENGINE_LOG.write_text("\n".join(tail_lines) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+threading.Thread(target=_v36_auto_maint_loop, daemon=True).start()

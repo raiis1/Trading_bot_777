@@ -109,6 +109,7 @@ class StrategyGenome:
     alpha: float = 2.0; beta: float = 2.0; total_r: float = 0.0
     trades: int = 0; wins: int = 0; losses: int = 0; consec_losses: int = 0
     origin: str = "تأسيس"; arabic_name: str = ""
+    session_r: Optional[Dict[str, float]] = None
 
     def display_name(self) -> str: return self.arabic_name or self.genome_id
     def win_rate(self) -> float: return (100.0 * self.wins / self.trades) if self.trades > 0 else (100.0 * self.alpha / (self.alpha + self.beta))
@@ -127,7 +128,7 @@ class StrategyGenome:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "StrategyGenome":
-        data = dict(d); data.setdefault("arabic_name", ""); return cls(**data)
+        data = dict(d); data.setdefault("arabic_name", ""); data.setdefault("session_r", {}); return cls(**data)
 
 
 class ApexDNABrain:
@@ -136,6 +137,7 @@ class ApexDNABrain:
         self.spr = strategies_per_regime; self.rng = np.random.default_rng(seed)
         self.genomes: Dict[str, StrategyGenome] = {}
         self.win_memory: List[np.ndarray] = []; self.loss_memory: List[np.ndarray] = []
+        self._last_session_code: str = ""
         self.meta: Dict[str, Any] = {
             "generation": 1, "invented_count": 0, "vetoed_count": 0,
             "closes_since_evolve": 0, "online_updates": 0, "forced_trains": 0, "training_trades_done": 0,
@@ -244,9 +246,17 @@ class ApexDNABrain:
         pool = [g for g in self.genomes.values() if g.regime == regime]
         if not pool: self._ensure_population(); pool = [g for g in self.genomes.values() if g.regime == regime]
 
+        sess_now = str(council_res.get("session_code") or "")
+        if sess_now:
+            self._last_session_code = sess_now
         ranked, shadows = [], []
         for g in pool:
-            s = g.score_features(x); ranked.append((g.thompson_sample(self.rng), s, g))
+            s = g.score_features(x)
+            ts_val = g.thompson_sample(self.rng)
+            if sess_now and isinstance(g.session_r, dict):
+                sr_val = float(g.session_r.get(sess_now, 0.0))
+                ts_val += float(np.clip(sr_val * 0.03, -0.10, 0.12))
+            ranked.append((ts_val, s, g))
             if abs(s) >= max(threshold * 0.85, 0.05):
                 shadows.append(self.build_plan(g, "BUY" if s > 0 else "SELL", abs(s), price, eff_atr, regime, x, council_obj, council_res))
 
@@ -329,6 +339,11 @@ class ApexDNABrain:
 
         if g is not None:
             g.trades += 1; g.total_r = round(g.total_r + pnl_r, 4)
+            sc_upd = str(getattr(self, "_last_session_code", "") or "")
+            if sc_upd:
+                if g.session_r is None:
+                    g.session_r = {}
+                g.session_r[sc_upd] = round(float(g.session_r.get(sc_upd, 0.0)) + float(pnl_r) * wt, 3)
             wa = np.clip(np.array(g.weights) + (learn_rate * wt * float(np.clip(pnl_r, -1.5, 2.0))) * unit * np.array(g.mask), -2.5, 2.5)
             g.weights = np.round(wa, 4).tolist()
             if out == "WIN": g.wins += 1; g.consec_losses = 0; g.alpha = round(g.alpha + wt * min(1.8, 0.85 + pnl_r * 0.5), 4)
@@ -418,3 +433,5 @@ class ApexDNABrain:
         return f"{top[0]['name']} ({top[0]['logic_ar']} | {top[0]['total_r']:+.2f}R)" if top else "-"
 
 # [APEX_UPGRADE_V30]
+
+# [APEX_UPGRADE_V36_ELITE]
