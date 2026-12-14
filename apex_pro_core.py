@@ -1486,11 +1486,10 @@ def view_vips(notice: str = ""):
                     rem_s = exp[:10]
             u_lbl = f"@{uname}" if uname else f"<code>{uid}</code>"
             lines.append(f"• {u_lbl} (<code>{uid}</code>) — <b>{rem_s}</b>")
-            del_row.append({"text": f"🗑️ {uid}", "callback_data": f"apexui:delvip:{uid}"})
-            if len(del_row) == 2:
-                kb_rows.append(del_row); del_row = []
-        if del_row:
-            kb_rows.append(del_row)
+            kb_rows.append([
+                {"text": f"➕30د ({uid})", "callback_data": f"apexui:setvip:{uid}:30"},
+                {"text": f"🗑️ حذف ({uid})", "callback_data": f"apexui:delvip:{uid}"},
+            ])
         lines.append(f"\n📊 <b>النشطون:</b> <code>{active_cnt}</code>")
     else:
         lines.append("<i>لا يوجد مشتركون VIP حالياً — أضف مشتركاً لتصله التوصيات بالخاص تلقائياً.</i>")
@@ -1710,6 +1709,19 @@ def view_daily(uid: int, username: str = ""):
     return build_daily_digest(), {"inline_keyboard": rows}
 
 
+def _telemetry_health_line() -> str:
+    try:
+        tp = BOT_DIR / "data" / "live_telemetry.json"
+        if tp.exists():
+            td = json.loads(tp.read_text(encoding="utf-8"))
+            sp = float(td.get("spread_usd", 0.0))
+            lat = float(td.get("latency_ms", 0.0))
+            return f"📊 <b>السبريد الحي:</b> <code>${sp:.2f}</code> ({sp*10:.1f}p)  •  ⚡ <b>الاستجابة:</b> <code>{lat:.0f} ms</code>\n"
+    except Exception:
+        pass
+    return ""
+
+
 def view_health():
     main_pid = _find_pid("Trading_bot_777/main.py")
     tor_ok = _tor_open()
@@ -1733,7 +1745,8 @@ def view_health():
         f"🧅 <b>بوابة Tor (9050):</b> {'🟢 متصلة' if tor_ok else '🔴 مغلقة'}\n"
         f"📢 <b>القناة:</b> <code>{STATE['channel_id']}</code> ({'🟢' if is_channel_enabled() else '⏸️'})\n"
         f"💾 <b>الرام:</b> <code>{mem_str}</code>  •  📦 <code>{q_sz:,} B</code>  •  ⏱️ <code>{up_mins} د</code>\n"
-        f"🌐 {sess_lbl}"
+        + _telemetry_health_line()
+        + f"🌐 {sess_lbl}"
     )
     kb = {"inline_keyboard": [
         [{"text": "🔄 فحص جديد", "callback_data": "apexui:health"}, {"text": "👑 الإدارة", "callback_data": "apexui:admin"}],
@@ -3278,6 +3291,28 @@ def install(ns: dict):
         return prev_req(self, method, url, *args, **kwargs)
     requests.Session.request = _v29_req
 
+    orig_owner_fmt = ns.get("fmt_owner_detailed")
+    if callable(orig_owner_fmt) and not getattr(orig_owner_fmt, "_v31_lot_wrapped", False):
+        def _v31_fmt_owner_detailed(ev):
+            res = orig_owner_fmt(ev)
+            try:
+                if res and isinstance(ev, dict) and str(ev.get("type", "")).upper() == "SIGNAL_OPEN":
+                    entry = float(ev.get("entry") or 0.0)
+                    sl = float(ev.get("sl") or 0.0)
+                    rpct = float(ev.get("risk_pct") or 1.0)
+                    if entry > 0 and sl > 0 and abs(entry - sl) > 0:
+                        bal = FUSION.get_risk_rules().get("default_balance", 1000.0)
+                        sl_pips = abs(entry - sl) * 10.0
+                        risk_usd = bal * (rpct / 100.0)
+                        lot = max(0.01, round(risk_usd / (sl_pips * 10.0), 2))
+                        lot_line = f"• اللوت المقترح (MT5): <code>{lot:.2f} Lot</code> (رصيد <code>${bal:,.0f}</code> • ستوب <code>{sl_pips:.0f}p</code>)\n"
+                        res = res.replace("• الأهداف:", lot_line + "• الأهداف:", 1)
+            except Exception:
+                pass
+            return res
+        _v31_fmt_owner_detailed._v31_lot_wrapped = True
+        ns["fmt_owner_detailed"] = _v31_fmt_owner_detailed
+
     if not _V29_SCHED_STARTED:
         _V29_SCHED_STARTED = True
         threading.Thread(target=_v29_reports_scheduler, daemon=True).start()
@@ -3285,3 +3320,5 @@ def install(ns: dict):
 # [APEX_V29_PRO_END]
 
 # [APEX_UPGRADE_V30]
+
+# [APEX_UPGRADE_V31_DAY1]

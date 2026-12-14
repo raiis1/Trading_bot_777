@@ -172,6 +172,7 @@ class TradeTracker:
                 "stage TEXT, pnl_r REAL, is_live INTEGER)"
             )
         self._load_live_state()
+        self.autopsy_watchlist: List[Dict[str, Any]] = []
 
     def _save_live_state(self) -> None:
         try:
@@ -508,12 +509,34 @@ class TradeTracker:
 
         return updates, closed_stage, ex, tot_r, tot_usd
 
+    def _step_autopsy(self, price: float, high: float, low: float, council: SupremeCouncil16, relay: RelayBridge, now: float) -> None:
+        if not self.autopsy_watchlist:
+            return
+        keep = []
+        for w in self.autopsy_watchlist:
+            ib = w["side"] == "BUY"
+            hit_tp1 = (high >= float(w["tp1"])) if ib else (low <= float(w["tp1"]))
+            age = now - float(w["closed_at"])
+            if hit_tp1:
+                lesson = council.record_autopsy(w["side"], "TIGHT_SL", w.get("votes") or {})
+                relay.emit({
+                    "type": "LAB_REPORT",
+                    "text": f"🔬 <b>تشريح ما بعد الستوب (#{w['trade_uid']}):</b>\n<blockquote>• السعر عاد وضرب TP1 (<code>{w['tp1']}</code>) بعد ضرب الستوب!\n• الإجراء التلقائي: {lesson} ✅</blockquote>",
+                })
+            elif age >= 900:
+                lesson = council.record_autopsy(w["side"], "CONFIRMED_WRONG", w.get("votes") or {})
+                print(f"[AUTOPSY] #{w['trade_uid']} -> {lesson}", flush=True)
+            else:
+                keep.append(w)
+        self.autopsy_watchlist = keep[-5:]
+
     def step_all(
         self, price: float, high: float, low: float,
         brain: ApexDNABrain, council: SupremeCouncil16, council_res: Dict[str, Any],
         relay: RelayBridge, max_hold_min: int, stealth: bool
     ) -> None:
         now = time.time()
+        self._step_autopsy(price, high, low, council, relay, now)
 
         keep_live = []
         for t in self.live_trades:
@@ -547,6 +570,12 @@ class TradeTracker:
                     "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": note, "is_training": is_priv,
                 })
                 print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({calc_pips(tot_usd):+d} pips | {tot_r:+.2f}R) | {ci['lessons']}", flush=True)
+                if st == "SL_HIT" and not is_priv:
+                    self.autopsy_watchlist = (self.autopsy_watchlist + [{
+                        "trade_uid": t["trade_uid"], "side": t["side"], "entry": t["entry"],
+                        "sl": t["orig_sl"], "tp1": t["tp1"], "risk": t["risk"],
+                        "closed_at": now, "votes": dict(t.get("council_votes") or {}),
+                    }])[-5:]
             else:
                 keep_live.append(t)
         self.live_trades = keep_live
@@ -765,3 +794,5 @@ if __name__ == "__main__":
     run_engine()
 
 # [APEX_UPGRADE_V30]
+
+# [APEX_UPGRADE_V31_DAY1]

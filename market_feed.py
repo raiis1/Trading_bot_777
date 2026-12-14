@@ -19,6 +19,11 @@ class MarketFeed:
         self.session.mount("https://", _ad)
         self.session.headers.update({"User-Agent": "Mozilla/5.0 (Linux; Android 14)"})
         self._db_off_ts = 0.0
+        self.last_spread: float = 0.25
+        self.last_bid: float = 0.0
+        self.last_ask: float = 0.0
+        self.last_spread_ts: float = 0.0
+        self.last_latency_ms: float = 0.0
         self.spot_sync = os.getenv("SPOT_SYNC", "1") == "1"
         self.manual_offset = float(os.getenv("SPOT_OFFSET", "0.0"))
         self._last_spot: Optional[float] = None
@@ -34,6 +39,7 @@ class MarketFeed:
             return self._last_spot, self._last_spot_src
 
         try:
+            _t0 = time.perf_counter()
             r = self.session.get(
                 "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
                 timeout=4,
@@ -45,7 +51,22 @@ class MarketFeed:
                         bid, ask = float(prices[0]["bid"]), float(prices[0]["ask"])
                         if 1000.0 < bid < 20000.0 and 1000.0 < ask < 20000.0:
                             mid = round(0.5 * (bid + ask), 2)
+                            self.last_bid = round(bid, 2)
+                            self.last_ask = round(ask, 2)
+                            self.last_spread = round(max(0.0, ask - bid), 2)
+                            self.last_spread_ts = now
+                            self.last_latency_ms = round((time.perf_counter() - _t0) * 1000.0, 1)
                             self._last_spot, self._last_spot_src, self._last_spot_ts = mid, "Swissquote-MT5", now
+                            try:
+                                import json as _json, pathlib as _pl
+                                _tp = _pl.Path.home() / "Trading_bot_777/data/live_telemetry.json"
+                                _tp.write_text(_json.dumps({
+                                    "ts": now, "bid": self.last_bid, "ask": self.last_ask,
+                                    "spread_usd": self.last_spread, "latency_ms": self.last_latency_ms,
+                                    "src": "Swissquote-MT5"
+                                }), encoding="utf-8")
+                            except Exception:
+                                pass
                             return mid, "Swissquote-MT5"
         except Exception:
             pass
@@ -316,3 +337,5 @@ _amg_install_market_guard()
 # [APEX_MARKET_GUARD_END]
 
 # [APEX_UPGRADE_PART2_V30]
+
+# [APEX_UPGRADE_V31_DAY1]

@@ -609,7 +609,54 @@ class SupremeCouncil16:
                 "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"], "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
             }
 
+        # 1) Live Spread Guard (reads latest Bid/Ask spread from MarketFeed telemetry)
+        live_spread = 0.0
+        max_spread = float(os.getenv("MAX_SPREAD_USD", "0.75"))
+        try:
+            _tp = Path.home() / "Trading_bot_777/data/live_telemetry.json"
+            if _tp.exists():
+                _td = json.loads(_tp.read_text(encoding="utf-8"))
+                if (time.time() - float(_td.get("ts", 0))) < 45.0:
+                    live_spread = float(_td.get("spread_usd", 0.0))
+        except Exception:
+            live_spread = 0.0
+
+        if live_spread > max_spread:
+            sp_msg = f"🚫 اتساع السبريد الحي (${live_spread:.2f} > ${max_spread:.2f}) — انتظار السيولة"
+            return {
+                "veto": True, "veto_reason": sp_msg,
+                "side": None, "score": 0.0, "agree_pct": 0.0, "agree_count": 0, "active_voters": 0,
+                "reports": reports, "summary_lines": [sp_msg],
+                "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"],
+                "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
+            }
+
+        # 2) H1 Macro Trend Alignment Filter (resampled from 5m bars, zero extra RAM/API)
+        h1_bias = "NEUTRAL"
+        h1_note = ""
+        try:
+            h1_bars = _resample_bars(m5, 12)
+            c_h1 = h1_bars["close"]
+            if len(c_h1) >= 12:
+                e8_h1 = float(_ema(c_h1, 8)[-1])
+                e21_h1 = float(_ema(c_h1, 21)[-1])
+                if e8_h1 > e21_h1 and float(c_h1[-1]) >= e21_h1:
+                    h1_bias = "BUY"
+                elif e8_h1 < e21_h1 and float(c_h1[-1]) <= e21_h1:
+                    h1_bias = "SELL"
+        except Exception:
+            h1_bias = "NEUTRAL"
+
+        if side in ("BUY", "SELL") and h1_bias in ("BUY", "SELL"):
+            if side == h1_bias:
+                h1_note = f"📐 فريم الساعة (H1): متوافق ({'صاعد' if h1_bias == 'BUY' else 'هابط'}) ✅"
+            else:
+                agree_pct = round(max(0.0, agree_pct - 7.0), 1)
+                h1_note = f"⚠️ فريم الساعة (H1): معاكس ({'صاعد' if h1_bias == 'BUY' else 'هابط'}) — تشديد الإجماع -7%"
+
         summary_lines = []
+        if h1_note:
+            summary_lines.append(h1_note)
         for aid in DIRECTIONAL_AGENTS:
             rep = reports[aid]
             v = float(rep["vote"])
@@ -621,8 +668,29 @@ class SupremeCouncil16:
             "agree_pct": agree_pct, "agree_count": agree_n, "active_voters": active_n,
             "reports": reports, "summary_lines": summary_lines,
             "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"],
-            "sr_zones": reports["sr_zones"], "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
+            "sr_zones": reports["sr_zones"], "risk_pct": risk_pct,
+            "h1_bias": h1_bias, "live_spread": live_spread, "elapsed_ms": elapsed_ms,
         }
+
+    def record_autopsy(self, trade_side: str, outcome_kind: str, council_votes: Dict[str, float]) -> str:
+        p = self.policy
+        trade_dir = 1.0 if trade_side == "BUY" else -1.0
+        if outcome_kind == "TIGHT_SL":
+            p["sl_mult"] = float(np.clip(p.get("sl_mult", 1.02) + 0.03, 0.85, 1.45))
+            sb = self.agent_stats["secure_bot"]
+            sb["weight"] = float(np.clip(sb["weight"] + 0.04, 0.40, 2.50))
+            self.weights["secure_bot"] = sb["weight"]
+            self._save_agent("secure_bot")
+            self._save_policy()
+            return f"توسيع معامل الستوب إلى {p['sl_mult']:.2f}x (ضرب ستوب ضيق ثم ارتد للهدف)"
+        for aid in DIRECTIONAL_AGENTS:
+            v = float((council_votes or {}).get(aid, 0.0))
+            if (v * trade_dir) >= 0.25:
+                s = self.agent_stats[aid]
+                s["weight"] = float(np.clip(s["weight"] - 0.03, 0.35, 2.80))
+                self.weights[aid] = s["weight"]
+                self._save_agent(aid)
+        return "تأكيد خطأ الاتجاه وتخفيض وزن الخبراء المندفعين" 
 
     def vote_trade_levels(
         self, side: str, px: float, eff_atr: float, genome_sl: float, genome_tp: Tuple[float, float, float], council: Dict[str, Any]
@@ -1208,3 +1276,5 @@ _install_vip_profit_shield()
 # [APEX_VIP_SHIELD_END]
 
 # [APEX_UPGRADE_V30]
+
+# [APEX_UPGRADE_V31_DAY1]
