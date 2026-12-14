@@ -3501,3 +3501,256 @@ def _v36_auto_maint_loop():
             pass
 
 threading.Thread(target=_v36_auto_maint_loop, daemon=True).start()
+
+# [APEX_UPGRADE_V37_PUBLISH_CTRL]
+_V37_TLS = threading.local()
+_V37_NS = {}
+
+def _v37_pub_flags():
+    m_on = get_setting("pub_master", "1") == "1"
+    p_on = m_on and (get_setting("pub_public", "1") == "1")
+    v_on = m_on and (get_setting("pub_vip", "1") == "1")
+    return m_on, p_on, v_on
+
+def _v37_sync_relay_flags():
+    m_on, p_on, _ = _v37_pub_flags()
+    try:
+        st = _V37_NS.get("ST")
+        if isinstance(st, dict):
+            st["paused"] = (not m_on)
+        acl = _V37_NS.get("ACL") or STATE.get("acl")
+        if acl and hasattr(acl, "set_setting"):
+            acl.set_setting("channel_enabled", "1" if p_on else "0")
+    except Exception:
+        pass
+
+def _v37_home_btn_label() -> str:
+    m_on, p_on, v_on = _v37_pub_flags()
+    if not m_on:
+        return "📡 التحكم بالنشر • 🛑 متوقف بالكامل"
+    if p_on and v_on:
+        return "📡 التحكم بالنشر • 🟢 القناتين نشطة"
+    if v_on and not p_on:
+        return "📡 التحكم بالنشر • 💎 الخاصة فقط"
+    if p_on and not v_on:
+        return "📡 التحكم بالنشر • 🌐 العامة فقط"
+    return "📡 التحكم بالنشر • ⏸️ القناتين متوقفة"
+
+def _v37_inject_kb(payload):
+    if not isinstance(payload, dict):
+        return payload
+    rm = payload.get("reply_markup")
+    if not isinstance(rm, dict):
+        return payload
+    kb = rm.get("inline_keyboard")
+    if not isinstance(kb, list) or not kb:
+        return payload
+    cbs = {b.get("callback_data", "") for row in kb if isinstance(row, list) for b in row if isinstance(b, dict)}
+    if "apexui:pubctrl" in cbs:
+        return payload
+    is_home = ("apexui:dna" in cbs) and any(k in cbs for k in ("apexui:stats", "apexui:channels", "apexui:admin", "apexui:health"))
+    is_ch = ("apexui:home" in cbs) and any(k in cbs for k in ("apexui:ask:set_ch_public", "apexui:ask:set_ch_vip"))
+    if not (is_home or is_ch):
+        return payload
+    btn_row = [{"text": _v37_home_btn_label(), "callback_data": "apexui:pubctrl"}]
+    new_kb = list(kb)
+    if is_home:
+        new_kb.insert(1, btn_row)
+    else:
+        new_kb.insert(max(len(new_kb) - 1, 0), btn_row)
+    new_pl = dict(payload)
+    new_rm = dict(rm)
+    new_rm["inline_keyboard"] = new_kb
+    new_pl["reply_markup"] = new_rm
+    return new_pl
+
+def view_publish_control(notice: str = ""):
+    m_on, p_on, v_on = _v37_pub_flags()
+    pub_cfg = CHM.get_channel_cfg("public") or {}
+    vip_cfg = CHM.get_channel_cfg("vip") or {}
+    pub_cid = str(pub_cfg.get("chat_id") or STATE.get("channel_id") or "غير مربوطة")
+    vip_cid = str(vip_cfg.get("chat_id") or "غير مربوطة")
+    brand = globals().get("BRAND_NAME", "APEX-DNA")
+    note_b = f"\n✨ <i>{html.escape(notice)}</i>\n" if notice else ""
+    if not m_on:
+        m_lbl = "🛑 متوقف بالكامل (عامة + VIP + مشتركين)"
+    elif p_on and v_on:
+        m_lbl = "🟢 نشط في القناتين (العامة + VIP)"
+    elif v_on:
+        m_lbl = "💎 نشط في القناة الخاصة (VIP) فقط"
+    elif p_on:
+        m_lbl = "🌐 نشط في القناة العامة فقط"
+    else:
+        m_lbl = "⏸️ القناتين متوقفتان مؤقتاً"
+    dm_lbl = "🟢 مفعّل" if m_on else "🛑 متوقف"
+    txt = (
+        f"📡 <b>مركز التحكم بالنشر — {brand}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━"
+        f"{note_b}\n"
+        f"🎛️ <b>الحالة الآن:</b> <b>{m_lbl}</b>\n\n"
+        f"• 🌐 <b>القناة العامة:</b> {'🟢 شغّال' if p_on else '⏸️ متوقف'}  (<code>{html.escape(pub_cid)}</code>)\n"
+        f"• 💎 <b>القناة الخاصة (VIP):</b> {'🟢 شغّال' if v_on else '⏸️ متوقف'}  (<code>{html.escape(vip_cid)}</code>)\n"
+        f"• 👥 <b>بث المشتركين:</b> {dm_lbl}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "💡 <i>إيقاف النشر يوقف إرسال الصفقات والتحديثات فقط، بينما يبقى الذكاء الاصطناعي يعمل ويتعلّم في الخلفية.</i>"
+    )
+    kb = {"inline_keyboard": [
+        [{"text": ("🌐 القناة العامة: 🟢 شغّال — اضغط للإيقاف" if p_on else "🌐 القناة العامة: ⏸️ متوقف — اضغط للتشغيل"), "callback_data": "apexui:pubset:tog_public"}],
+        [{"text": ("💎 القناة الخاصة (VIP): 🟢 شغّال — اضغط للإيقاف" if v_on else "💎 القناة الخاصة (VIP): ⏸️ متوقف — اضغط للتشغيل"), "callback_data": "apexui:pubset:tog_vip"}],
+        [
+            {"text": ("✅ " if (p_on and v_on) else "") + "تشغيل القناتين معاً", "callback_data": "apexui:pubset:both_on"},
+            {"text": ("✅ " if (m_on and not p_on and not v_on) else "") + "⏸️ إيقاف القناتين معاً", "callback_data": "apexui:pubset:both_off"},
+        ],
+        [
+            {"text": ("✅ " if (v_on and not p_on) else "") + "💎 الخاصة فقط", "callback_data": "apexui:pubset:only_vip"},
+            {"text": ("✅ " if (p_on and not v_on) else "") + "🌐 العامة فقط", "callback_data": "apexui:pubset:only_public"},
+        ],
+        [{"text": ("🛑 إيقاف النشر بالكامل (الكل)" if m_on else "🚀 إعادة تشغيل النشر بالكامل"), "callback_data": ("apexui:pubset:master_off" if m_on else "apexui:pubset:master_on")}],
+        [
+            {"text": "📢 إدارة القنوات", "callback_data": "apexui:channels"},
+            {"text": "🔄 تحديث", "callback_data": "apexui:pubctrl"},
+            {"text": "🏠 الرئيسية", "callback_data": "apexui:home"},
+        ],
+    ]}
+    return txt, kb
+
+def _v37_apply_pub_action(act: str) -> str:
+    m_on, p_on, v_on = _v37_pub_flags()
+    if act == "tog_public":
+        if p_on:
+            set_setting("pub_public", "0")
+            msg = "⏸️ تم إيقاف النشر في القناة العامة"
+        else:
+            set_setting("pub_master", "1"); set_setting("pub_public", "1")
+            msg = "🟢 تم تشغيل النشر في القناة العامة"
+    elif act == "tog_vip":
+        if v_on:
+            set_setting("pub_vip", "0")
+            msg = "⏸️ تم إيقاف النشر في القناة الخاصة (VIP)"
+        else:
+            set_setting("pub_master", "1"); set_setting("pub_vip", "1")
+            msg = "🟢 تم تشغيل النشر في القناة الخاصة (VIP)"
+    elif act == "both_on":
+        set_setting("pub_master", "1"); set_setting("pub_public", "1"); set_setting("pub_vip", "1")
+        msg = "✅ تم تشغيل النشر في القناتين معاً (العامة + VIP)"
+    elif act == "both_off":
+        set_setting("pub_master", "1"); set_setting("pub_public", "0"); set_setting("pub_vip", "0")
+        msg = "⏸️ تم إيقاف النشر في القناتين معاً"
+    elif act == "only_vip":
+        set_setting("pub_master", "1"); set_setting("pub_public", "0"); set_setting("pub_vip", "1")
+        msg = "💎 تم تحويل النشر إلى القناة الخاصة (VIP) فقط"
+    elif act == "only_public":
+        set_setting("pub_master", "1"); set_setting("pub_public", "1"); set_setting("pub_vip", "0")
+        msg = "🌐 تم تحويل النشر إلى القناة العامة فقط"
+    elif act == "master_off":
+        set_setting("pub_master", "0"); set_setting("pub_public", "0"); set_setting("pub_vip", "0")
+        msg = "🛑 تم إيقاف النشر بالكامل"
+    elif act == "master_on":
+        set_setting("pub_master", "1"); set_setting("pub_public", "1"); set_setting("pub_vip", "1")
+        msg = "🚀 تم إعادة تشغيل النشر بالكامل"
+    else:
+        msg = "✅ تم التحديث"
+    _v37_sync_relay_flags()
+    return msg
+
+if callable(globals().get("publish_period_report")) and not getattr(publish_period_report, "_v37_wrapped", False):
+    _v37_orig_pub_rep = publish_period_report
+    def publish_period_report(*args, **kwargs):
+        _V37_TLS.in_report = True
+        try:
+            return _v37_orig_pub_rep(*args, **kwargs)
+        finally:
+            _V37_TLS.in_report = False
+    publish_period_report._v37_wrapped = True
+
+if callable(globals().get("_send_to_channel")) and not getattr(_send_to_channel, "_v37_wrapped", False):
+    _v37_orig_send_ch = _send_to_channel
+    def _send_to_channel(cfg, *args, **kwargs):
+        if not getattr(_V37_TLS, "in_report", False):
+            m_on, p_on, v_on = _v37_pub_flags()
+            if not m_on:
+                return {"ok": True, "skipped": "pub_master_off"}
+            slot = str((cfg or {}).get("slot") or "").lower()
+            cid_s = str((cfg or {}).get("chat_id") or "").strip()
+            pub_cid = str((CHM.get_channel_cfg("public") or {}).get("chat_id") or "").strip()
+            vip_cid = str((CHM.get_channel_cfg("vip") or {}).get("chat_id") or "").strip()
+            if not slot:
+                if vip_cid and cid_s == vip_cid: slot = "vip"
+                elif pub_cid and cid_s == pub_cid: slot = "public"
+            if slot == "public" and not p_on:
+                return {"ok": True, "skipped": "pub_public_off"}
+            if slot == "vip" and not v_on:
+                return {"ok": True, "skipped": "pub_vip_off"}
+        return _v37_orig_send_ch(cfg, *args, **kwargs)
+    _send_to_channel._v37_wrapped = True
+
+if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v37_wrapped", False):
+    _v37_orig_pro_tg_api = pro_tg_api
+    def pro_tg_api(method, payload=None, *args, **kwargs):
+        if method in ("sendMessage", "editMessageText") and isinstance(payload, dict):
+            payload = _v37_inject_kb(payload)
+        return _v37_orig_pro_tg_api(method, payload, *args, **kwargs)
+    pro_tg_api._v37_wrapped = True
+
+def _v37_hook_runtime(ns):
+    _V37_NS.clear()
+    _V37_NS.update(ns)
+    _v37_sync_relay_flags()
+    orig_hc = ns.get("handle_callback")
+    if callable(orig_hc) and not getattr(orig_hc, "_v37_wrapped", False):
+        def _v37_handle_callback(cb):
+            data = str((cb or {}).get("data") or "")
+            if data == "apexui:pubctrl" or data.startswith("apexui:pubset:"):
+                cb_id = (cb or {}).get("id", "")
+                frm = (cb or {}).get("from") or {}
+                uid = int(frm.get("id", 0)); uname = str(frm.get("username") or "")
+                msg = (cb or {}).get("message") or {}
+                cid = int((msg.get("chat") or {}).get("id", 0)); mid = int(msg.get("message_id", 0))
+                if not is_admin(uid, uname):
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 هذه الصلاحية للمطور والإدارة فقط.", "show_alert": True})
+                    return
+                notice = ""
+                if data.startswith("apexui:pubset:"):
+                    notice = _v37_apply_pub_action(data.split(":", 2)[2])
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": notice[:180]})
+                else:
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id})
+                t, kb = view_publish_control(notice)
+                _edit_or_send(cid, mid, t, kb)
+                return
+            return orig_hc(cb)
+        _v37_handle_callback._v37_wrapped = True
+        ns["handle_callback"] = _v37_handle_callback
+    orig_de = ns.get("dispatch_event")
+    if callable(orig_de) and not getattr(orig_de, "_v37_wrapped", False):
+        def _v37_dispatch_event(ev):
+            etype = str((ev or {}).get("type", "")).upper()
+            if etype in ("SIGNAL_OPEN", "TRADE_UPDATE"):
+                m_on, p_on, _ = _v37_pub_flags()
+                _v37_sync_relay_flags()
+                if not m_on:
+                    return {"ok": True, "skipped": "pub_master_off"}
+                _V37_TLS.in_signal = True
+                try:
+                    return orig_de(ev)
+                finally:
+                    _V37_TLS.in_signal = False
+            return orig_de(ev)
+        _v37_dispatch_event._v37_wrapped = True
+        ns["dispatch_event"] = _v37_dispatch_event
+    orig_tc = ns.get("tg_call")
+    if callable(orig_tc) and not getattr(orig_tc, "_v37_wrapped", False):
+        def _v37_tg_call(method, data=None, *args, **kwargs):
+            if method in ("sendMessage", "editMessageText") and isinstance(data, dict):
+                data = _v37_inject_kb(data)
+            return orig_tc(method, data, *args, **kwargs)
+        _v37_tg_call._v37_wrapped = True
+        ns["tg_call"] = _v37_tg_call
+
+if callable(globals().get("install")) and not getattr(install, "_v37_wrapped", False):
+    _v37_orig_install = install
+    def install(ns):
+        res = _v37_orig_install(ns)
+        _v37_hook_runtime(ns)
+        return res
+    install._v37_wrapped = True
