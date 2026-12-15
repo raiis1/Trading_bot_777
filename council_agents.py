@@ -1364,3 +1364,83 @@ def _v36_install_council_elite():
     SupremeCouncil16.deliberate = _v36_deliberate
 
 _v36_install_council_elite()
+
+# [APEX_UPGRADE_V37_SMART_PROFIT_LOCK]
+def _v37_install_smart_profit_lock():
+    if not hasattr(SupremeCouncil16, "evaluate_live_management"):
+        return
+    if getattr(SupremeCouncil16.evaluate_live_management, "_v37_plock_wrapped", False):
+        return
+    _orig_elm = SupremeCouncil16.evaluate_live_management
+
+    def _v37_smart_lock_usd(mv_usd: float, peak_usd: float, is_trailing: bool = False) -> float:
+        if peak_usd >= 7.0:
+            tgt = max(4.20, peak_usd * 0.60)
+        elif peak_usd >= 5.0:
+            tgt = max(2.50, peak_usd * 0.50)
+        elif peak_usd >= 3.5:
+            tgt = max(1.20, peak_usd * 0.35)
+        elif peak_usd >= 2.5:
+            tgt = max(0.75, peak_usd * 0.30)
+        else:
+            tgt = 0.50
+        buf = 1.60 if is_trailing else 1.40
+        if mv_usd > (buf + 0.45):
+            cap = mv_usd - buf
+        else:
+            cap = max(0.35, mv_usd - 0.60)
+        return round(max(0.35, min(tgt, cap)), 2)
+
+    def _v37_evaluate_live_management(self, *args, **kwargs):
+        res = _orig_elm(self, *args, **kwargs)
+        try:
+            if not isinstance(res, dict):
+                return res
+            trade = kwargs.get("trade") if "trade" in kwargs else (args[0] if len(args) > 0 and isinstance(args[0], dict) else None)
+            cur_price = kwargs.get("cur_price") if "cur_price" in kwargs else (args[1] if len(args) > 1 and isinstance(args[1], (int, float)) else None)
+            if not trade or cur_price is None:
+                return res
+            side = str(trade.get("side") or "").upper()
+            entry = float(trade.get("entry") or 0.0)
+            cp = float(cur_price)
+            if side not in ("BUY", "SELL") or entry <= 0.0 or cp <= 0.0:
+                return res
+            ib = (side == "BUY")
+            mv_usd = (cp - entry) if ib else (entry - cp)
+            if mv_usd <= 0.65:
+                return res
+            rk = max(float(trade.get("risk") or 0.0), 1.0)
+            prev_peak = float(trade.get("v37_peak_usd") or 0.0)
+            mf_usd = float(trade.get("max_fav_r") or 0.0) * rk
+            peak_usd = max(mv_usd, prev_peak, mf_usd)
+            trade["v37_peak_usd"] = round(peak_usd, 3)
+            vip_act = str(res.get("vip_action") or "")
+            if vip_act in ("PROFIT_GUARD_EXIT", "EXIT_ALL_REENTRY_PROFIT"):
+                return res
+            is_sec_event = bool(res.get("dynamic_secure")) or (vip_act == "QUICK_PROFIT")
+            lock_u = _v37_smart_lock_usd(mv_usd, peak_usd, is_trailing=(not is_sec_event))
+            smart_sl = round(entry + lock_u, 2) if ib else round(entry - lock_u, 2)
+            if is_sec_event:
+                updated_any = False
+                for k, v in list(res.items()):
+                    kl = str(k).lower()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 500.0 and ("sl" in kl or "be" in kl):
+                        better = max(float(v), smart_sl) if ib else min(float(v), smart_sl)
+                        res[k] = round(better, 2)
+                        updated_any = True
+                if vip_act == "QUICK_PROFIT" and (not updated_any or not res.get("vip_sl")):
+                    res["vip_sl"] = smart_sl
+            elif trade.get("secured_be") and peak_usd >= 3.5:
+                cur_sl = float(trade.get("sl") or 0.0)
+                if cur_sl > 0.0:
+                    imp = (smart_sl - cur_sl) if ib else (cur_sl - smart_sl)
+                    if imp >= 0.50:
+                        trade["sl"] = smart_sl
+        except Exception:
+            pass
+        return res
+
+    _v37_evaluate_live_management._v37_plock_wrapped = True
+    SupremeCouncil16.evaluate_live_management = _v37_evaluate_live_management
+
+_v37_install_smart_profit_lock()
