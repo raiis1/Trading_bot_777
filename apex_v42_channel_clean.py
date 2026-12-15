@@ -42,6 +42,7 @@ def init_v42_db() -> None:
                 )
                 c.execute("INSERT OR IGNORE INTO v42_channel_prefs VALUES ('hide_sl_public', '0')")
                 c.execute("INSERT OR IGNORE INTO v42_channel_prefs VALUES ('hide_sl_vip', '0')")
+                c.execute("CREATE TABLE IF NOT EXISTS v42_sent_dm (k TEXT PRIMARY KEY, ts REAL)")
                 c.commit()
     except Exception:
         pass
@@ -344,18 +345,27 @@ def format_dev_trade_dm(ev: dict) -> str:
     side_u = str(ev.get("side") or "").upper()
     side_ar = "🟢 شراء" if side_u == "BUY" else ("🔴 بيع" if side_u == "SELL" else side_u)
 
-    entry = float(ev.get("entry") or 0.0)
-    px = float(ev.get("exit_price") or ev.get("price") or 0.0)
+    entry = float(ev.get("entry") or ev.get("entry_price") or ev.get("avg_entry") or 0.0)
+    px = float(ev.get("exit_price") or ev.get("price") or ev.get("close_price") or 0.0)
     new_sl = float(ev.get("new_sl") or ev.get("sl") or 0.0)
 
-    raw_pips = ev.get("total_pips") if ev.get("total_pips") is not None else ev.get("pips")
+    raw_pips = None
+    for pk in ("total_pips", "net_pips", "pips_total", "pips"):
+        if ev.get(pk) is not None:
+            raw_pips = ev.get(pk)
+            break
+
     if raw_pips is not None:
         pips = int(round(float(raw_pips)))
-    elif entry > 0 and px > 0 and side_u in ("BUY", "SELL"):
-        diff = (px - entry) if side_u == "BUY" else (entry - px)
-        pips = int(round(diff * 10.0))
     else:
-        pips = 0
+        m_p = re.search(r"([+-]?\d+(?:\.\d+)?)\s*نقطة", str(ev.get("text") or ev.get("msg") or ev.get("reason") or ""))
+        if m_p:
+            pips = int(round(float(m_p.group(1))))
+        elif entry > 0 and px > 0 and side_u in ("BUY", "SELL"):
+            diff = (px - entry) if side_u == "BUY" else (entry - px)
+            pips = int(round(diff * 10.0))
+        else:
+            pips = 0
 
     raw_r = ev.get("total_r") if ev.get("total_r") is not None else ev.get("pnl_r")
     pnl_r = float(raw_r or 0.0)
@@ -363,12 +373,13 @@ def format_dev_trade_dm(ev: dict) -> str:
     is_final = bool(ev.get("is_final") or ev.get("closed") or (stage in _FINAL_STAGES))
 
     if is_final:
+        entry_line = f"• الدخول: <code>{entry:.2f}</code> ➔ الإغلاق: <code>{px:.2f}</code>\n" if entry > 0 else f"• سعر الإغلاق: <code>{px:.2f}</code>\n"
         if pips > 0:
             return (
                 f"✅ <b>نتيجة الصفقة (#{html.escape(tuid)}) — ربح:</b>\n"
                 f"<blockquote>• الاتجاه: {side_ar}\n"
                 f"• <b>الصفقة ربحت: +{pips} نقطة</b> (<code>{pnl_r:+.2f}R</code>)\n"
-                f"• الدخول: <code>{entry:.2f}</code> ➔ الإغلاق: <code>{px:.2f}</code>\n"
+                f"{entry_line}"
                 f"• الحالة: <code>{html.escape(stage)}</code></blockquote>"
             )
         if pips < 0:
@@ -376,7 +387,7 @@ def format_dev_trade_dm(ev: dict) -> str:
                 f"⛔️ <b>نتيجة الصفقة (#{html.escape(tuid)}) — خسارة:</b>\n"
                 f"<blockquote>• الاتجاه: {side_ar}\n"
                 f"• <b>الصفقة خسرت: {pips} نقطة</b> (<code>{pnl_r:+.2f}R</code>)\n"
-                f"• الدخول: <code>{entry:.2f}</code> ➔ الإغلاق: <code>{px:.2f}</code>\n"
+                f"{entry_line}"
                 f"• السبب: <code>{html.escape(stage)}</code> (مسجّلة للتعلّم 🧠)</blockquote>"
             )
         return (
@@ -403,17 +414,49 @@ def format_dev_trade_dm(ev: dict) -> str:
 def should_send_dev_dm(ev: dict) -> bool:
     if not isinstance(ev, dict):
         return False
-    tuid = str(ev.get("trade_uid") or "")
-    stage = str(ev.get("stage") or "").upper()
-    key = f"{tuid}:{stage}"
+    tuid = str(ev.get("trade_uid") or "").strip()
+    stage = str(ev.get("stage") or "").upper().strip()
+    if not tuid:
+        tuid = f"{ev.get('side', '')}:{ev.get('price', '')}"
+
+    is_final = bool(ev.get("is_final") or ev.get("closed") or (stage in _FINAL_STAGES))
+    if is_final:
+        key = f"FINAL:{tuid}"
+        ttl = 86400.0
+        persist = True
+    elif stage in _REENTRY_STAGES:
+        key = f"REENTRY:{tuid}"
+        ttl = 21600.0
+        persist = True
+    else:
+        key = f"BOOK:{tuid}"
+        ttl = 180.0
+        persist = False
+
     now = time.time()
     with _LOCK:
-        if len(_DM_DEDUP) > 250:
-            cutoff = now - 600.0
+        if len(_DM_DEDUP) > 400:
+            cutoff = now - 86400.0
             for k in list(_DM_DEDUP.keys()):
                 if _DM_DEDUP[k] < cutoff:
                     del _DM_DEDUP[k]
-        if key in _DM_DEDUP and (now - _DM_DEDUP[key]) < 60.0:
+        if key in _DM_DEDUP and (now - _DM_DEDUP[key]) < ttl:
             return False
+
+        if persist:
+            try:
+                with _conn() as c:
+                    c.execute("CREATE TABLE IF NOT EXISTS v42_sent_dm (k TEXT PRIMARY KEY, ts REAL)")
+                    row = c.execute("SELECT ts FROM v42_sent_dm WHERE k=?", (key,)).fetchone()
+                    if row and (now - float(row[0] or 0.0)) < ttl:
+                        _DM_DEDUP[key] = float(row[0])
+                        return False
+                    c.execute("INSERT OR REPLACE INTO v42_sent_dm (k, ts) VALUES (?, ?)", (key, now))
+                    c.execute("DELETE FROM v42_sent_dm WHERE ts < ?", (now - 172800.0,))
+                    c.commit()
+            except Exception:
+                pass
+
         _DM_DEDUP[key] = now
     return True
+
