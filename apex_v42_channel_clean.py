@@ -136,6 +136,11 @@ def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
 
 
 def _is_protected_message(t: str) -> bool:
+    # [V43_1_AR_SIG_PROTECT]
+    if t.count(chr(10)) >= 2 and len(re.findall(r"[0-9]{4}[.][0-9]{1,2}", t)) >= 3:
+        return True
+    if any(k in t for k in ("صفقة تجريبية","فحص صفقة","اختبار النشر","TEST SIGNAL")):
+        return True
     # 1) Initial trade signal card -> MUST keep all numbers
     if (
         ("نقطة الدخول" in t and ("SL" in t or "TP" in t or "وقف الخسارة" in t))
