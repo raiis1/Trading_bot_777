@@ -62,7 +62,7 @@ class MarketFeed:
                                     rq = self.session.get("https://api.gold-api.com/price/XAU", timeout=3)
                                     if rq.status_code == 200:
                                         qpx = float((rq.json() or {}).get("price", 0.0))
-                                        if 1000.0 < qpx < 20000.0 and abs(mid - qpx) > 6.5:
+                                        if 1000.0 < qpx < 20000.0 and abs(mid - qpx) > 16.0:
                                             print(f"[QUORUM_GUARD] Rejected outlier tick SQ={mid} vs GoldAPI={qpx}", flush=True)
                                             if self._last_spot is not None:
                                                 return self._last_spot, f"{self._last_spot_src} (quorum-hold)"
@@ -362,3 +362,5 @@ try:
     _omega38_mod.attach_market_feed(MarketFeed)
 except Exception as _omega38_err:
     print(f"[OMEGA_HOOK_WARN:market_feed.py] {_omega38_err}", flush=True)
+
+# [APEX_FIX_V41_STOP_BLEEDING]

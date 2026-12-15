@@ -1458,3 +1458,90 @@ try:
     _v40_mod.attach_council_v40(SupremeCouncil16)
 except Exception as _v40_err:
     print(f"[V40_HOOK_WARN:council_agents.py] {_v40_err}", flush=True)
+
+# [APEX_FIX_V41_STOP_BLEEDING]
+def _v41_install_stop_bleeding_council():
+    if getattr(SupremeCouncil16, "_v41_patched", False):
+        return
+
+    if hasattr(SupremeCouncil16, 'evaluate_live_management'):
+        _v41_orig_elm = SupremeCouncil16.evaluate_live_management
+        def _v41_elm(self, *args, **kwargs):
+            try:
+                if isinstance(getattr(self, 'policy', None), dict):
+                    self.policy['max_hold_min'] = max(float(self.policy.get('max_hold_min', 24.0)), 40.0)
+                    self.policy['early_cut_conf'] = max(float(self.policy.get('early_cut_conf', 0.80)), 0.98)
+            except Exception:
+                pass
+            res = _v41_orig_elm(self, *args, **kwargs)
+            try:
+                if not isinstance(res, dict):
+                    return res
+                trade = kwargs.get('trade') if 'trade' in kwargs else (args[0] if len(args) > 0 and isinstance(args[0], dict) else None)
+                cp = kwargs.get('cur_price') if 'cur_price' in kwargs else (args[1] if len(args) > 1 and isinstance(args[1], (int, float)) else None)
+                pnl_r = 0.0
+                age_min = 0.0
+                if isinstance(trade, dict) and cp is not None:
+                    ent = float(trade.get('entry') or 0.0)
+                    rk = max(float(trade.get('risk') or abs(ent - float(trade.get('sl') or ent))), 1.0)
+                    ib = (str(trade.get('side') or '').upper() == 'BUY')
+                    if ent > 0:
+                        pnl_r = ((float(cp) - ent) if ib else (ent - float(cp))) / rk
+                    ots = float(trade.get('open_ts') or 0.0)
+                    if ots > 1600000000.0:
+                        age_min = max(0.0, (time.time() - ots) / 60.0)
+                    elif trade.get('age_min') is not None:
+                        age_min = float(trade.get('age_min') or 0.0)
+                # Block premature EARLY_LOSS_CUT unless catastrophic drawdown (<= -0.85R after >= 22m)
+                allow_cut = (pnl_r <= -0.85 and age_min >= 22.0)
+                if not allow_cut:
+                    if res.get('early_cut'):
+                        res['early_cut'] = False
+                    if str(res.get('vip_action') or '') == 'EARLY_LOSS_CUT':
+                        res['vip_action'] = ''
+                # Prevent 16-minute TIME_EXIT on mildly negative trades before they bounce
+                cur_mh = float(res.get('max_hold_min') or 0.0)
+                min_mh = 48.0 if (-0.50 <= pnl_r < 0.0) else 40.0
+                if cur_mh > 0.0 and cur_mh < min_mh:
+                    res['max_hold_min'] = min_mh
+                elif 'max_hold_min' not in res:
+                    res['max_hold_min'] = min_mh
+            except Exception:
+                pass
+            return res
+        SupremeCouncil16.evaluate_live_management = _v41_elm
+
+    if hasattr(SupremeCouncil16, 'deliberate'):
+        _v41_orig_delib = SupremeCouncil16.deliberate
+        def _v41_delib(self, m1, m5, *args, **kwargs):
+            res = _v41_orig_delib(self, m1, m5, *args, **kwargs)
+            try:
+                if not isinstance(res, dict) or res.get('veto'):
+                    return res
+                side = res.get('side')
+                if side in ('BUY', 'SELL') and isinstance(m1, dict):
+                    c1, h1, l1 = m1.get('close'), m1.get('high'), m1.get('low')
+                    if c1 is not None and len(c1) >= 14:
+                        span12 = float(max(h1[-12:]) - min(l1[-12:]))
+                        flips = 0
+                        prev_d = 0
+                        for idx in range(-11, 0):
+                            diff = float(c1[idx] - c1[idx - 1])
+                            d = 1 if diff > 0.05 else (-1 if diff < -0.05 else 0)
+                            if d != 0 and prev_d != 0 and d != prev_d:
+                                flips += 1
+                            if d != 0:
+                                prev_d = d
+                        if span12 < 5.5 and flips >= 6:
+                            ag = float(res.get('agree_pct') or 0.0)
+                            res['agree_pct'] = round(max(0.0, ag - 10.0), 1)
+                            if isinstance(res.get('summary_lines'), list):
+                                res['summary_lines'] = [f'🚫 نطاق عرضي متذبذب (مدى ${span12:.1f} | -10%)'] + res['summary_lines']
+            except Exception:
+                pass
+            return res
+        SupremeCouncil16.deliberate = _v41_delib
+
+    SupremeCouncil16._v41_patched = True
+
+_v41_install_stop_bleeding_council()
