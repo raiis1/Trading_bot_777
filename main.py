@@ -575,7 +575,7 @@ class TradeTracker:
                 if li.get("evolved_name"): note += f"\n🧬 ابتكار: {li['evolved_name']} (جيل {li['generation']})"
                 relay.emit({
                     "type": "TRADE_UPDATE", "trade_uid": t["trade_uid"], "symbol": config.SYMBOL, "side": t["side"],
-                    "stage": st, "price": round(ex, 2), "pnl_r": round(tot_r, 2), "pnl_usd": round(tot_usd, 2), "pnl_pips": calc_pips(tot_usd),
+                    "stage": st, "entry": round(float(t["entry"]), 2), "price": round(ex, 2), "is_final": True, "pnl_r": round(tot_r, 2), "pnl_usd": round(tot_usd, 2), "pnl_pips": calc_pips(tot_usd),
                     "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": note, "is_training": is_priv,
                 })
                 print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({calc_pips(tot_usd):+d} pips | {tot_r:+.2f}R) | {ci['lessons']}", flush=True)

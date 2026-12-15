@@ -611,7 +611,7 @@ class SupremeCouncil16:
 
         # 1) Live Spread Guard (reads latest Bid/Ask spread from MarketFeed telemetry)
         live_spread = 0.0
-        max_spread = float(os.getenv("MAX_SPREAD_USD", "0.75"))
+        max_spread = float(os.getenv("MAX_SPREAD_USD", "1.15"))
         try:
             _tp = Path.home() / "Trading_bot_777/data/live_telemetry.json"
             if _tp.exists():
@@ -647,12 +647,14 @@ class SupremeCouncil16:
         except Exception:
             h1_bias = "NEUTRAL"
 
+        raw_agree_pct = agree_pct
         if side in ("BUY", "SELL") and h1_bias in ("BUY", "SELL"):
             if side == h1_bias:
-                h1_note = f"📐 فريم الساعة (H1): متوافق ({'صاعد' if h1_bias == 'BUY' else 'هابط'}) ✅"
+                agree_pct = round(min(99.5, agree_pct + 2.0), 1)
+                h1_note = f"📐 فريم الساعة (H1): متوافق ({'صاعد' if h1_bias == 'BUY' else 'هابط'}) +2% ✅"
             else:
-                agree_pct = round(max(0.0, agree_pct - 7.0), 1)
-                h1_note = f"⚠️ فريم الساعة (H1): معاكس ({'صاعد' if h1_bias == 'BUY' else 'هابط'}) — تشديد الإجماع -7%"
+                agree_pct = round(max(0.0, agree_pct - 2.5), 1)
+                h1_note = f"⚠️ فريم الساعة (H1): معاكس ({'صاعد' if h1_bias == 'BUY' else 'هابط'}) — تعديل -2.5%"
 
         summary_lines = []
         if h1_note:
@@ -665,7 +667,7 @@ class SupremeCouncil16:
 
         return {
             "veto": False, "veto_reason": "", "side": side, "score": score,
-            "agree_pct": agree_pct, "agree_count": agree_n, "active_voters": active_n,
+            "agree_pct": agree_pct, "raw_agree_pct": locals().get("raw_agree_pct", agree_pct), "agree_count": agree_n, "active_voters": active_n,
             "reports": reports, "summary_lines": summary_lines,
             "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"],
             "sr_zones": reports["sr_zones"], "risk_pct": risk_pct,
@@ -1301,9 +1303,9 @@ def _v36_install_council_elite():
                 if len(c1) >= 15:
                     a1 = float(max(np.mean(h1[-14:] - l1[-14:]), 0.45))
                     imp3 = float(c1[-1] - c1[-4]) / a1
-                    if (side == "BUY" and imp3 > 1.45) or (side == "SELL" and imp3 < -1.45):
-                        agree_pct -= 6.5
-                        notes.append("⚠️ تمدد سعري مفاجئ (-6.5%)")
+                    if (side == "BUY" and imp3 > 1.85) or (side == "SELL" and imp3 < -1.85):
+                        agree_pct -= 2.0
+                        notes.append("⚠️ تمدد سعري مفاجئ (-2%)")
             except Exception:
                 pass
             try:
@@ -1317,15 +1319,15 @@ def _v36_install_council_elite():
                         agree_pct += 3.5
                         notes.append("🦈 تأكيد ذيل سيولة صاعد (+3.5%)")
                     elif up_w >= body * 1.8 and c_l < o_l:
-                        agree_pct -= 5.0
-                        notes.append("⚠️ رفض علوي قوي (-5%)")
+                        agree_pct -= 1.5
+                        notes.append("⚠️ رفض علوي قوي (-1.5%)")
                 else:
                     if up_w >= body * 1.6 and trap_v <= -0.25:
                         agree_pct += 3.5
                         notes.append("🦈 تأكيد ذيل سيولة هابط (+3.5%)")
                     elif dn_w >= body * 1.8 and c_l > o_l:
-                        agree_pct -= 5.0
-                        notes.append("⚠️ رفض سفلي قوي (-5%)")
+                        agree_pct -= 1.5
+                        notes.append("⚠️ رفض سفلي قوي (-1.5%)")
             except Exception:
                 pass
             try:
@@ -1334,8 +1336,8 @@ def _v36_install_council_elite():
                 if hs and int(hs.get("trades", 0)) >= 5:
                     wr = float(hs.get("wins", 0)) / max(int(hs["trades"]), 1)
                     if wr < 0.28 and float(hs.get("total_r", 0.0)) < -1.0:
-                        agree_pct -= 8.0
-                        notes.append(f"🚫 ساعة عالية الخطورة ({wr*100:.0f}% | -8%)")
+                        agree_pct -= 2.5
+                        notes.append(f"🚫 ساعة عالية الخطورة ({wr*100:.0f}% | -2.5%)")
             except Exception:
                 pass
             agree_pct = round(float(np.clip(agree_pct, 0.0, 99.5)), 1)
@@ -1345,11 +1347,11 @@ def _v36_install_council_elite():
                 if float(p.get("daily_r_day", 0.0)) != today_code:
                     p["daily_r_day"] = today_code
                     p["daily_live_r"] = 0.0
-                if float(p.get("daily_live_r", 0.0)) <= -3.5:
+                if float(p.get("daily_live_r", 0.0)) <= -6.0:
                     h1_b = str(res.get("h1_bias") or "NEUTRAL")
                     res["risk_pct"] = 0.35
-                    if agree_pct < 82.0 or (h1_b in ("BUY", "SELL") and h1_b != side):
-                        agree_pct = round(min(agree_pct, 52.0), 1)
+                    if agree_pct < 70.0 and (h1_b in ("BUY", "SELL") and h1_b != side):
+                        agree_pct = round(max(0.0, agree_pct - 4.0), 1)
                         notes.append("🧯 وضع حماية التراجع اليومي (-3.5R)")
             except Exception:
                 pass
@@ -1458,3 +1460,34 @@ try:
     _v40_mod.attach_council_v40(SupremeCouncil16)
 except Exception as _v40_err:
     print(f"[V40_HOOK_WARN:council_agents.py] {_v40_err}", flush=True)
+
+# [APEX_MASTER_V45_CONSENSUS]
+def _v45_install_consensus_guard():
+    if getattr(SupremeCouncil16, "_v45_cons_patched", False):
+        return
+    if hasattr(SupremeCouncil16, "deliberate"):
+        _v45_orig_delib = SupremeCouncil16.deliberate
+        def _v45_delib(self, m1, m5, *args, **kwargs):
+            res = _v45_orig_delib(self, m1, m5, *args, **kwargs)
+            try:
+                if not isinstance(res, dict) or res.get("veto"):
+                    return res
+                side = res.get("side")
+                if side not in ("BUY", "SELL"):
+                    return res
+                cur_ag = float(res.get("agree_pct") or 0.0)
+                raw_ag = float(res.get("raw_agree_pct") or 0.0)
+                if raw_ag >= 55.0:
+                    floor_ag = round(max(0.0, raw_ag - 3.0), 1)
+                    if cur_ag < floor_ag:
+                        cur_ag = floor_ag
+                if 69.5 <= cur_ag < 70.0:
+                    cur_ag = 70.0
+                res["agree_pct"] = round(min(cur_ag, 99.5), 1)
+            except Exception:
+                pass
+            return res
+        SupremeCouncil16.deliberate = _v45_delib
+    SupremeCouncil16._v45_cons_patched = True
+
+_v45_install_consensus_guard()

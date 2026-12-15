@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-APEX-DNA v42.1 — Stage-Accurate Number-Free Channel Updates, Per-Trade Deduplication,
-Stop-Loss Visibility Toggle & Exact-Points Developer DM Reports.
+APEX-DNA v45.0 — Complete Stage-Accurate Channel Cleaner, Per-Trade SQLite Dedup,
+Stop-Loss Visibility Toggle & Exact-Pips Developer DM Reports.
 """
 import html
 import pathlib
@@ -88,22 +88,19 @@ def toggle_sl_hidden(slot: str = "all") -> bool:
         with _conn() as c:
             if s in ("public", "vip"):
                 key = f"hide_sl_{s}"
-                cur = is_sl_hidden(s)
-                nv = "0" if cur else "1"
+                nv = "0" if is_sl_hidden(s) else "1"
                 c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES (?, ?)", (key, nv))
                 c.commit()
                 return nv == "1"
-            else:
-                new_hide = not are_any_sl_hidden()
-                nv = "1" if new_hide else "0"
-                c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('hide_sl_public', ?)", (nv,))
-                c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('hide_sl_vip', ?)", (nv,))
-                c.commit()
-                return new_hide
+            new_hide = not are_any_sl_hidden()
+            nv = "1" if new_hide else "0"
+            c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('hide_sl_public', ?)", (nv,))
+            c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('hide_sl_vip', ?)", (nv,))
+            c.commit()
+            return new_hide
 
 
 def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
-    """Return True if allowed to send, False if duplicate/rate-limited."""
     if not trade_key:
         return True
     now = time.time()
@@ -119,15 +116,12 @@ def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
             for k in list(_CH_BOOK_CD.keys()):
                 if _CH_BOOK_CD[k] < cut2:
                     del _CH_BOOK_CD[k]
-
         if kind == "BOOK":
             bkey = (s, trade_key)
             if bkey in _CH_BOOK_CD and (now - _CH_BOOK_CD[bkey]) < 180.0:
                 return False
             _CH_BOOK_CD[bkey] = now
             return True
-
-        # Strictly ONCE per trade per channel for REENTRY, SL, TP1/2/3, BE_CLOSE, PROFIT_CLOSE
         okey = (s, trade_key, kind)
         if okey in _CH_SENT_ONCE and (now - _CH_SENT_ONCE[okey]) < 21600.0:
             return False
@@ -136,20 +130,19 @@ def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
 
 
 def _is_protected_message(t: str) -> bool:
-    # [V43_1_AR_SIG_PROTECT]
-    if t.count(chr(10)) >= 2 and len(re.findall(r"[0-9]{4}[.][0-9]{1,2}", t)) >= 3:
+    # 1) Any multi-line signal card (Arabic-only or bilingual) with 3+ gold prices
+    if t.count("\n") >= 2 and len(re.findall(r"[0-9]{4}\.[0-9]{1,2}", t)) >= 3:
         return True
-    if any(k in t for k in ("صفقة تجريبية","فحص صفقة","اختبار النشر","TEST SIGNAL")):
+    if any(k in t for k in ("صفقة تجريبية", "فحص صفقة", "اختبار النشر", "TEST SIGNAL", "(تجريبية)")):
         return True
-    # 1) Initial trade signal card -> MUST keep all numbers
     if (
-        ("نقطة الدخول" in t and ("SL" in t or "TP" in t or "وقف الخسارة" in t))
-        or ("GOLD BUY" in t and "TP" in t)
-        or ("GOLD SELL" in t and "TP" in t)
-        or (("BUY" in t or "SELL" in t) and ("SL" in t or "TP" in t or "نقطة الدخول" in t))
+        ("نقطة الدخول" in t and ("SL" in t or "TP" in t or "وقف الخسارة" in t or "الستوب" in t or "هدف" in t))
+        or ("GOLD BUY" in t and ("TP" in t or "هدف" in t))
+        or ("GOLD SELL" in t and ("TP" in t or "هدف" in t))
+        or (("BUY" in t or "SELL" in t) and ("SL" in t or "TP" in t or "الدخول:" in t or "نقطة الدخول" in t))
     ):
         return True
-    # 2) Periodic / closing day reports -> MUST keep all numbers
+    # 2) Periodic / closing day reports
     if any(
         k in t
         for k in (
@@ -168,18 +161,20 @@ def _is_protected_message(t: str) -> bool:
     return False
 
 
-_REENTRY_STAGES = {"REENTRY_ACTIVE", "REENTRY_HIT", "REENTRY", "REENTRY_TRIGGERED"}
+_SKIP_STAGES = {"REENTRY_VETOED"}
+_REENTRY_STAGES = {"REENTRY_FILLED", "REENTRY_ACTIVE", "REENTRY_HIT", "REENTRY", "REENTRY_TRIGGERED"}
 _BOOK_STAGES = {
-    "EARLY_SECURE",
-    "SECURE_BE",
-    "PROFIT_LOCK",
-    "BE_LOCK",
-    "SMART_SECURE",
     "QUICK_PROFIT",
+    "EARLY_SECURE",
     "BE_SECURE",
     "BE_MOVED",
     "SECURE",
+    "SECURE_BE",
+    "SMART_SECURE",
+    "PROFIT_LOCK",
+    "BE_LOCK",
     "DYNAMIC_SECURE",
+    "DYNAMIC_BOOK",
     "TRAIL_SL",
     "TRAIL_UPDATE",
     "TRAILING",
@@ -192,10 +187,36 @@ _BOOK_STAGES = {
     "PROFIT_BOOK",
 }
 _SL_STAGES = {"SL_HIT", "EARLY_LOSS_CUT", "LOSS_EXIT"}
+_FINAL_STAGES = {
+    "SL_HIT",
+    "TP1_HIT",
+    "TP2_HIT",
+    "TP3_HIT",
+    "TIME_EXIT",
+    "BE_HIT",
+    "TRAIL_HIT",
+    "TRAIL_STOP",
+    "PROFIT_GUARD_EXIT",
+    "EARLY_LOSS_CUT",
+    "REENTRY_PROFIT_EXIT",
+    "EXIT_ALL_REENTRY_PROFIT",
+    "MANUAL_CLOSE",
+    "FORCE_CLOSE",
+    "EMERGENCY_CLOSE",
+}
+
+
+def _extract_pips(ev: dict):
+    for pk in ("pnl_pips", "total_pips", "net_pips", "pips_total", "pips"):
+        if ev.get(pk) is not None:
+            try:
+                return float(ev[pk])
+            except Exception:
+                pass
+    return None
 
 
 def _classify_from_event(ev: dict):
-    """Exact classification using the engine event stage (zero text guesswork)."""
     if not isinstance(ev, dict):
         return None
     if str(ev.get("type") or "").upper() != "TRADE_UPDATE":
@@ -204,11 +225,12 @@ def _classify_from_event(ev: dict):
     if not st:
         return None
 
-    raw_pips = ev.get("total_pips") if ev.get("total_pips") is not None else ev.get("pips")
-    pips = float(raw_pips) if raw_pips is not None else None
-    raw_r = ev.get("total_r") if ev.get("total_r") is not None else ev.get("pnl_r")
+    pips = _extract_pips(ev)
+    raw_r = ev.get("pnl_r") if ev.get("pnl_r") is not None else ev.get("total_r")
     pnl_r = float(raw_r) if raw_r is not None else None
 
+    if st in _SKIP_STAGES:
+        return ("SKIP", None)
     if st in _REENTRY_STAGES:
         return ("REENTRY", "تفعل التعزيز 🔥🔥")
     if st in _BOOK_STAGES:
@@ -223,7 +245,7 @@ def _classify_from_event(ev: dict):
         return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
     if st == "BE_HIT":
         return ("BE_CLOSE", "🛡️ تم الخروج على تأمين الدخول بربح ✅")
-    if st in ("PROFIT_GUARD_EXIT", "EXIT_ALL_REENTRY_PROFIT", "TRAIL_STOP"):
+    if st in ("TRAIL_HIT", "TRAIL_STOP", "PROFIT_GUARD_EXIT", "REENTRY_PROFIT_EXIT", "EXIT_ALL_REENTRY_PROFIT"):
         if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
@@ -231,7 +253,6 @@ def _classify_from_event(ev: dict):
         if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
-    # Catch-all for any future/custom TRADE_UPDATE stage so numbers NEVER leak to channels
     if any(k in st for k in ("SECURE", "BOOK", "TRAIL", "LOCK", "BE_")):
         return ("BOOK", "احجز وامن 🔥🔥")
     if any(k in st for k in ("SL", "LOSS")):
@@ -242,21 +263,23 @@ def _classify_from_event(ev: dict):
 
 
 def _classify_from_text(t: str):
-    """Safe fallback classifier when event stage is unavailable."""
-    # Strip misleading neutral phrases BEFORE checking for SL
     t_clean = (
         t.replace("بدون خسارة", "")
         .replace("بلا خسارة", "")
         .replace("صفر خسارة", "")
         .replace("دون خسارة", "")
     )
-
-    # 1) Final breakeven safe exit
+    if "إلغاء التعزيز" in t or "REENTRY_VETOED" in t:
+        return ("SKIP", None)
     if any(k in t for k in ("خرجت بأمان", "خروج تأمين", "تأمين الدخول")):
         return ("BE_CLOSE", "🛡️ تم الخروج على تأمين الدخول بربح ✅")
-
-    # 2) Final TP hits (only if not an instruction to 'احجز وامن' mid-trade)
-    has_book_cmd = any(k in t for k in ("احجز", "أمن", "امن", "حرك الستوب", "رفع الستوب", "انقل الستوب", "تحديث الستوب", "أبقِ التعزيز", "ابقي التعزيز", "استمر أو خروج"))
+    has_book_cmd = any(
+        k in t
+        for k in (
+            "احجز", "أمن", "امن", "حرك الستوب", "رفع الستوب", "انقل الستوب",
+            "تحديث الستوب", "أبقِ التعزيز", "ابقي التعزيز", "استمر أو خروج", "تتبع متحرك",
+        )
+    )
     if not has_book_cmd:
         if any(k in t for k in ("الهدف الثالث", "الهدف 3", "TP3")):
             return ("TP3", "🎯 تم ضرب الهدف الثالث 🔥🔥")
@@ -264,82 +287,47 @@ def _classify_from_text(t: str):
             return ("TP2", "🎯 تم ضرب الهدف الثاني 🔥🔥")
         if any(k in t for k in ("الهدف الأول", "الهدف 1", "TP1", "هدف 1")):
             return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
-
-    # 3) Book & Secure / Trailing Stop move (checked BEFORE Stop-Loss!)
     if has_book_cmd or any(k in t for k in ("تأمين", "حجز")):
         return ("BOOK", "احجز وامن 🔥🔥")
-
-    # 4) Re-entry activated ONLY (not 'أبقِ التعزيز' or profit mentions)
-    if ("ربح" not in t) and any(k in t for k in ("تفعل التعزيز", "تفعيل التعزيز", "دخول التعزيز")):
+    if ("ربح" not in t) and any(k in t for k in ("تفعل التعزيز", "تفعيل التعزيز", "دخول التعزيز", "موافقة الخبراء على التعزيز")):
         return ("REENTRY", "تفعل التعزيز 🔥🔥")
-
-    # 5) Genuine Stop-Loss ONLY
     is_real_sl = (
         any(k in t_clean for k in ("معوضة", "ضرب الستوب", "SL_HIT", "EARLY_LOSS_CUT"))
         or ("⛔" in t_clean and ("ستوب" in t_clean or "خسارة" in t_clean))
-        or (bool(re.search(r"-\d+(?:\.\d+)?\s*نقطة", t_clean)) and ("ربح +" not in t_clean))
+        or (bool(re.search(r"-\d+(?:\.\d+)?\s*(?:نقطة|pips)", t_clean)) and ("ربح +" not in t_clean))
     )
     if is_real_sl:
         return ("SL", "⛔️ ستوب معوضة إن شاء الله")
-
-    # 6) Generic profit close
     if any(k in t for k in ("ربح", "أرباح", "إغلاق")):
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
-
     return None
 
 
 def transform_channel_text(text: str, slot: str = "public", ev: dict = None, reply_id=None):
     if not isinstance(text, str) or not text.strip():
         return text, False
-
     t = text.strip()
     if _is_protected_message(t):
         return text, False
-
     ctx_ev = ev if isinstance(ev, dict) else get_event_ctx()
-    if isinstance(ctx_ev, dict) and str(ctx_ev.get('type') or '').upper() == 'SIGNAL_OPEN':
+    if isinstance(ctx_ev, dict) and str(ctx_ev.get("type") or "").upper() in ("SIGNAL_OPEN", "TRADE_OPEN"):
         return text, False
     classified = _classify_from_event(ctx_ev) or _classify_from_text(t)
     if not classified:
         return text, False
-
     kind, out_txt = classified
-
-    # Hide Stop-Loss if user toggled SL off for this channel
+    if kind == "SKIP" or out_txt is None:
+        return None, True
     if kind == "SL" and is_sl_hidden(slot):
         return None, True
-
-    # Build stable trade key for per-trade deduplication
     tkey = ""
     if isinstance(ctx_ev, dict) and ctx_ev.get("trade_uid"):
         tkey = f"uid:{ctx_ev['trade_uid']}"
     elif reply_id:
         tkey = f"rep:{reply_id}"
-
     if tkey and (not _dedup_channel_kind(slot, tkey, kind)):
         return None, True
-
     return out_txt, True
-
-
-# =====================================================================
-# PRIVATE DEVELOPER DM FORMATTER (EXACT PIPS & PRICES)
-# =====================================================================
-
-_FINAL_STAGES = {
-    "SL_HIT",
-    "TP1_HIT",
-    "TP2_HIT",
-    "TP3_HIT",
-    "TIME_EXIT",
-    "BE_HIT",
-    "PROFIT_GUARD_EXIT",
-    "EARLY_LOSS_CUT",
-    "EXIT_ALL_REENTRY_PROFIT",
-    "TRAIL_STOP",
-    "MANUAL_CLOSE",
-}
 
 
 def format_dev_trade_dm(ev: dict) -> str:
@@ -347,54 +335,46 @@ def format_dev_trade_dm(ev: dict) -> str:
         return ""
     if str(ev.get("type") or "").upper() != "TRADE_UPDATE":
         return ""
-
     tuid = str(ev.get("trade_uid") or "")
     stage = str(ev.get("stage") or "").upper()
+    if stage in _SKIP_STAGES:
+        return ""
     side_u = str(ev.get("side") or "").upper()
     side_ar = "🟢 شراء" if side_u == "BUY" else ("🔴 بيع" if side_u == "SELL" else side_u)
-
     entry = float(ev.get("entry") or ev.get("entry_price") or ev.get("avg_entry") or 0.0)
     px = float(ev.get("exit_price") or ev.get("price") or ev.get("close_price") or 0.0)
     new_sl = float(ev.get("new_sl") or ev.get("sl") or 0.0)
 
-    raw_pips = None
-    for pk in ("total_pips", "net_pips", "pips_total", "pips"):
-        if ev.get(pk) is not None:
-            raw_pips = ev.get(pk)
-            break
-
+    raw_pips = _extract_pips(ev)
     if raw_pips is not None:
-        pips = int(round(float(raw_pips)))
+        pips = int(round(raw_pips))
+    elif ev.get("pnl_usd") is not None:
+        pips = int(round(float(ev["pnl_usd"]) * 10.0))
+    elif entry > 0 and px > 0 and side_u in ("BUY", "SELL"):
+        diff = (px - entry) if side_u == "BUY" else (entry - px)
+        pips = int(round(diff * 10.0))
     else:
-        m_p = re.search(r"([+-]?\d+(?:\.\d+)?)\s*نقطة", str(ev.get("text") or ev.get("msg") or ev.get("reason") or ""))
-        if m_p:
-            pips = int(round(float(m_p.group(1))))
-        elif entry > 0 and px > 0 and side_u in ("BUY", "SELL"):
-            diff = (px - entry) if side_u == "BUY" else (entry - px)
-            pips = int(round(diff * 10.0))
-        else:
-            pips = 0
+        pips = 0
 
-    raw_r = ev.get("total_r") if ev.get("total_r") is not None else ev.get("pnl_r")
+    raw_r = ev.get("pnl_r") if ev.get("pnl_r") is not None else ev.get("total_r")
     pnl_r = float(raw_r or 0.0)
-
     is_final = bool(ev.get("is_final") or ev.get("closed") or (stage in _FINAL_STAGES))
 
     if is_final:
         entry_line = f"• الدخول: <code>{entry:.2f}</code> ➔ الإغلاق: <code>{px:.2f}</code>\n" if entry > 0 else f"• سعر الإغلاق: <code>{px:.2f}</code>\n"
-        if pips > 0:
+        if pips > 0 or pnl_r > 0.03:
             return (
                 f"✅ <b>نتيجة الصفقة (#{html.escape(tuid)}) — ربح:</b>\n"
                 f"<blockquote>• الاتجاه: {side_ar}\n"
-                f"• <b>الصفقة ربحت: +{pips} نقطة</b> (<code>{pnl_r:+.2f}R</code>)\n"
+                f"• <b>الصفقة ربحت: +{abs(pips)} نقطة</b> (<code>{pnl_r:+.2f}R</code>)\n"
                 f"{entry_line}"
                 f"• الحالة: <code>{html.escape(stage)}</code></blockquote>"
             )
-        if pips < 0:
+        if pips < 0 or pnl_r < -0.03:
             return (
                 f"⛔️ <b>نتيجة الصفقة (#{html.escape(tuid)}) — خسارة:</b>\n"
                 f"<blockquote>• الاتجاه: {side_ar}\n"
-                f"• <b>الصفقة خسرت: {pips} نقطة</b> (<code>{pnl_r:+.2f}R</code>)\n"
+                f"• <b>الصفقة خسرت: -{abs(pips)} نقطة</b> (<code>{pnl_r:+.2f}R</code>)\n"
                 f"{entry_line}"
                 f"• السبب: <code>{html.escape(stage)}</code> (مسجّلة للتعلّم 🧠)</blockquote>"
             )
@@ -426,20 +406,13 @@ def should_send_dev_dm(ev: dict) -> bool:
     stage = str(ev.get("stage") or "").upper().strip()
     if not tuid:
         tuid = f"{ev.get('side', '')}:{ev.get('price', '')}"
-
     is_final = bool(ev.get("is_final") or ev.get("closed") or (stage in _FINAL_STAGES))
     if is_final:
-        key = f"FINAL:{tuid}"
-        ttl = 86400.0
-        persist = True
+        key, ttl, persist = f"FINAL:{tuid}", 86400.0, True
     elif stage in _REENTRY_STAGES:
-        key = f"REENTRY:{tuid}"
-        ttl = 21600.0
-        persist = True
+        key, ttl, persist = f"REENTRY:{tuid}", 21600.0, True
     else:
-        key = f"BOOK:{tuid}"
-        ttl = 180.0
-        persist = False
+        key, ttl, persist = f"BOOK:{tuid}", 180.0, False
 
     now = time.time()
     with _LOCK:
@@ -450,7 +423,6 @@ def should_send_dev_dm(ev: dict) -> bool:
                     del _DM_DEDUP[k]
         if key in _DM_DEDUP and (now - _DM_DEDUP[key]) < ttl:
             return False
-
         if persist:
             try:
                 with _conn() as c:
@@ -464,9 +436,5 @@ def should_send_dev_dm(ev: dict) -> bool:
                     c.commit()
             except Exception:
                 pass
-
         _DM_DEDUP[key] = now
     return True
-
-
-# [APEX_FIX_V43_FULL_SIGNAL_REPAIR]

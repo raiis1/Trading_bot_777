@@ -3065,8 +3065,8 @@ def _safe_handle_ui(u: dict):
             if data.startswith("apexui:chtog:") and is_admin(uid, uname):
                 _, _, slot, flag = data.split(":")
                 CHM.toggle_channel_flag(slot, flag)
-                if slot == "public" and flag == "enabled":
-                    set_channel_enabled(CHM.get_channel_cfg("public")["enabled"])
+                if flag == "enabled":
+                    _v45_sync_from_channel_slot(slot)
                 pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ تم التحديث"})
                 t, kb = view_channel_settings(slot, "تم حفظ الإعداد ✅")
                 _edit_or_send(cid, mid, t, kb); return
@@ -3080,19 +3080,8 @@ def _safe_handle_ui(u: dict):
                 _edit_or_send(cid, mid, t, kb); return
 
             if data.startswith("apexui:chtest:") and is_admin(uid, uname):
-                slot = data.split(":")[2]
-                cfg = CHM.get_channel_cfg(slot)
-                if not cfg.get("chat_id"):
-                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⚠️ اربط القناة أولاً!", "show_alert": True})
-                    return
-                pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🧪 جارٍ إرسال صفقة فحص..."})
-                px = FUSION.fetch_last_price("XAUUSD") or 3725.50
-                sample = {"type": "TRADE_OPEN", "symbol": "XAUUSD", "side": "BUY", "trade_id": f"TST{int(time.time())%1000}",
-                          "entry": px, "sl": px - 7.5, "tp1": px + 7.5, "tp2": px + 15.0, "tp3": px + 24.0, "is_test": True}
-                res = dispatch_signal_card(sample, to_channel=True, to_vips=False, only_slot=slot)
-                ok = res["ch_ok"] if slot == "public" else res["vip_ch_ok"]
-                t, kb = view_channel_settings(slot, "أُرسلت صفقة الفحص للقناة ✅" if ok else "فشل الإرسال — تأكد أن البوت أدمن ومفعّل البث ❌")
-                _edit_or_send(cid, mid, t, kb); return
+                _v45_handle_chtest_independent(data, cb_id, cid, mid)
+                return
 
             if data == "apexui:vip_inv" and is_admin(uid, uname):
                 vcfg = CHM.get_channel_cfg("vip")
@@ -3130,18 +3119,6 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
-            # [V43_2_NATIVE_DECOUPLE]
-            if data.startswith("apexui:chtest:"):
-                if not is_admin(uid, uname):
-                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 للمطور والإدارة فقط.", "show_alert": True})
-                    return
-                _v43_handle_chtest_independent(data, cb_id)
-                return
-            if data.startswith("apexui:pubset:"):
-                _v43_mark_pubset(data)
-            elif data.startswith("apexui:") and ("public" in data or "vip" in data) and ("v42sl" not in data) and ("chtest" not in data):
-                _v43_mark_ch_edit(data)
-
             # [V42_NATIVE_SL_TOGGLE]
             if data.startswith("apexui:v42sl:tog:"):
                 if not is_admin(uid, uname):
@@ -3153,8 +3130,8 @@ def _safe_handle_ui(u: dict):
                     hid42 = _v42u.toggle_sl_hidden(slot42)
                     toast42 = "⛔️ تم إخفاء تحديثات الستوب من القناة 🔴" if hid42 else "⛔️ تم تفعيل تحديثات الستوب في القناة 🟢"
                     pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": toast42[:180]})
-                    if slot42 in ("public", "vip") and callable(globals().get("view_channel_cfg")):
-                        t42, kb42 = view_channel_cfg(slot42)
+                    if slot42 in ("public", "vip") and callable(globals().get("view_channel_settings")):
+                        t42, kb42 = view_channel_settings(slot42, toast42)
                     else:
                         t42, kb42 = view_publish_control(toast42)
                     _edit_or_send(cid, mid, t42, kb42)
@@ -4990,258 +4967,6 @@ if callable(globals().get("install")) and not getattr(install, "_v42_wrapped", F
         return res
     install._v42_wrapped = True
 
-# [APEX_FIX_V43_2_DECOUPLE]
-import json as _v43_json
-import os as _v43_os
-import pathlib as _v43_pl
-import sqlite3 as _v43_sql
-import threading as _v43_th
-import requests as _v43_req
-from requests.adapters import HTTPAdapter as _v43_HTTPAdapter
-
-_V43_TLS = _v43_th.local()
-_V43_SESS = None
-
-
-def _v43_mark_pubset(data):
-    _V43_TLS.pubset_data = str(data or "")
-
-
-def _v43_mark_ch_edit(data):
-    d = str(data or "").lower()
-    if "vip" in d:
-        _V43_TLS.ch_edit_slot = "vip"
-    elif "public" in d:
-        _V43_TLS.ch_edit_slot = "public"
-
-
-def _v43_get_token_and_proxy():
-    tok = str(
-        globals().get("BOT_TOKEN")
-        or globals().get("TG_TOKEN")
-        or globals().get("TOKEN")
-        or _v43_os.getenv("TELEGRAM_BOT_TOKEN")
-        or _v43_os.getenv("BOT_TOKEN")
-        or _v43_os.getenv("TG_TOKEN")
-        or ""
-    ).strip()
-    ut = str(_v43_os.getenv("USE_TOR") or "").strip().lower()
-    prx = str(_v43_os.getenv("TOR_PROXY") or "").strip()
-    env_p = _v43_pl.Path.home() / "Trading_bot_777" / ".env"
-    if env_p.exists():
-        for ln in env_p.read_text("utf-8", "ignore").splitlines():
-            ln = ln.strip()
-            if (not ln) or ln.startswith("#") or ("=" not in ln):
-                continue
-            k, v = ln.split("=", 1)
-            k = k.strip()
-            v = v.split("#", 1)[0].strip().strip('"').strip("'")
-            if (not tok) and k in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "TG_TOKEN"):
-                tok = v
-            elif (not ut) and k == "USE_TOR":
-                ut = v.lower()
-            elif (not prx) and k == "TOR_PROXY":
-                prx = v
-    if not prx:
-        prx = "socks5h://127.0.0.1:9050"
-    use_tor = (ut in ("1", "true", "yes", "on")) or (ut == "")
-    return tok, (prx if use_tor else "")
-
-
-def _v43_direct_tg_send(payload):
-    global _V43_SESS
-    tok, prx = _v43_get_token_and_proxy()
-    if not tok:
-        return {"ok": False, "description": "missing bot token"}
-    if _V43_SESS is None:
-        s = _v43_req.Session()
-        ad = _v43_HTTPAdapter(pool_connections=2, pool_maxsize=4)
-        s.mount("https://", ad)
-        s.mount("http://", ad)
-        if prx:
-            s.proxies = {"http": prx, "https": prx}
-        _V43_SESS = s
-    try:
-        url = "https://api.telegram.org/bot" + tok + "/sendMessage"
-        r = _V43_SESS.post(url, json=payload, timeout=18)
-        return r.json()
-    except Exception as ex:
-        return {"ok": False, "description": str(ex)}
-
-
-def _v43_handle_chtest_independent(data, cb_id):
-    parts = str(data or "").split(":")
-    slot = parts[2] if len(parts) >= 3 and parts[2] in ("public", "vip") else "public"
-    cfg = CHM.get_channel_cfg(slot) or {}
-    tcid = str(cfg.get("chat_id") or "").strip()
-    if not tcid:
-        pro_tg_api(
-            "answerCallbackQuery",
-            {"callback_query_id": cb_id, "text": "⚠️ اربط القناة أولاً!", "show_alert": True},
-        )
-        return
-    px = 3700.0
-    try:
-        lt = _v43_pl.Path.home() / "Trading_bot_777" / "data" / "live_telemetry.json"
-        if lt.exists():
-            v = float(_v43_json.loads(lt.read_text("utf-8", "ignore")).get("price") or 0.0)
-            if v > 1000.0:
-                px = round(v, 2)
-    except Exception:
-        pass
-    ev = {
-        "type": "SIGNAL_OPEN",
-        "trade_uid": "TEST",
-        "side": "BUY",
-        "symbol": "XAU/USD",
-        "entry": px,
-        "reentry": round(px - 3.2, 2),
-        "tp1": round(px + 5.8, 2),
-        "tp2": round(px + 11.5, 2),
-        "tp3": round(px + 17.5, 2),
-        "sl": round(px - 6.5, 2),
-        "confidence": 85.0,
-        "agree_pct": 85.0,
-        "is_test": True,
-    }
-    try:
-        fus = globals().get("FUS") or __import__("apex_fusion_engine")
-        txt = CHM.format_signal_for_channel(ev, cfg, fus)
-    except Exception as ex:
-        pro_tg_api(
-            "answerCallbackQuery",
-            {"callback_query_id": cb_id, "text": ("⚠️ خطأ تنسيق: " + str(ex))[:180], "show_alert": True},
-        )
-        return
-    pl = {
-        "chat_id": tcid,
-        "text": txt,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-        "protect_content": bool(cfg.get("protect_content")),
-        "disable_notification": bool(cfg.get("silent_mode")),
-    }
-    res = _v43_direct_tg_send(pl)
-    lbl = "VIP الخاصة" if slot == "vip" else "العامة"
-    if isinstance(res, dict) and res.get("ok"):
-        pro_tg_api(
-            "answerCallbackQuery",
-            {"callback_query_id": cb_id, "text": "✅ تم إرسال الفحص إلى قناة " + lbl + " فقط (مستقل عن النشر)"},
-        )
-    else:
-        desc = str((res or {}).get("description") or "فشل الإرسال")
-        pro_tg_api(
-            "answerCallbackQuery",
-            {"callback_query_id": cb_id, "text": ("⚠️ فشل الفحص: " + desc)[:180], "show_alert": True},
-        )
-
-
-def _v43_sync_pub_to_channels(pdata):
-    pd = str(pdata or "").lower()
-    dbp = str(_v43_pl.Path.home() / "Trading_bot_777" / "data" / "apex_pro_stats.db")
-    with _v43_sql.connect(dbp, timeout=6) as c:
-        c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA synchronous=NORMAL")
-        ps = dict(c.execute("SELECT k, v FROM pro_settings").fetchall())
-        stop_cmds = (
-            "apexui:pubset:off",
-            "apexui:pubset:stop",
-            "apexui:pubset:none",
-            "apexui:pubset:both_off",
-            "apexui:pubset:all_off",
-            "apexui:pubset:pause",
-            "apexui:pubset:pause_all",
-            "apexui:pubset:kill",
-            "apexui:pubset:master_off",
-        )
-        is_stop = (
-            (pd in stop_cmds)
-            or (pd.endswith(":0") and ("public" not in pd) and ("vip" not in pd))
-            or (
-                str(ps.get("pub_master", "1")) == "0"
-                and ("tog" not in pd)
-                and ("public" not in pd)
-                and ("vip" not in pd)
-                and ("only" not in pd)
-                and ("on" not in pd)
-                and (":1" not in pd)
-            )
-        )
-        if is_stop:
-            p_on, v_on, m_on = False, False, False
-        else:
-            p_on = str(ps.get("pub_public", "0")) == "1"
-            v_on = str(ps.get("pub_vip", "0")) == "1"
-            m_on = p_on or v_on
-        pairs = (
-            ("pub_public", "1" if p_on else "0"),
-            ("pub_vip", "1" if v_on else "0"),
-            ("pub_master", "1" if m_on else "0"),
-            ("channel_enabled", "1" if m_on else "0"),
-        )
-        for k, v in pairs:
-            c.execute("INSERT OR REPLACE INTO pro_settings (k, v) VALUES (?, ?)", (k, v))
-        c.execute("UPDATE channels_cfg SET enabled=? WHERE slot=?", (1 if p_on else 0, "public"))
-        c.execute("UPDATE channels_cfg SET enabled=? WHERE slot=?", (1 if v_on else 0, "vip"))
-        c.commit()
-
-
-def _v43_sync_channel_to_pub(slot):
-    sl = "vip" if str(slot or "").lower() == "vip" else "public"
-    dbp = str(_v43_pl.Path.home() / "Trading_bot_777" / "data" / "apex_pro_stats.db")
-    with _v43_sql.connect(dbp, timeout=6) as c:
-        c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA synchronous=NORMAL")
-        row = c.execute("SELECT enabled FROM channels_cfg WHERE slot=?", (sl,)).fetchone()
-        en = bool(row and int(row[0] or 0) == 1)
-        ps = dict(c.execute("SELECT k, v FROM pro_settings").fetchall())
-        p_on = en if sl == "public" else (str(ps.get("pub_public", "0")) == "1")
-        v_on = en if sl == "vip" else (str(ps.get("pub_vip", "0")) == "1")
-        m_on = p_on or v_on
-        pairs = (
-            ("pub_public", "1" if p_on else "0"),
-            ("pub_vip", "1" if v_on else "0"),
-            ("pub_master", "1" if m_on else "0"),
-            ("channel_enabled", "1" if m_on else "0"),
-        )
-        for k, v in pairs:
-            c.execute("INSERT OR REPLACE INTO pro_settings (k, v) VALUES (?, ?)", (k, v))
-        c.commit()
-
-
-def _v43_flush_pending_sync():
-    pd = getattr(_V43_TLS, "pubset_data", None)
-    if pd:
-        _V43_TLS.pubset_data = None
-        try:
-            _v43_sync_pub_to_channels(pd)
-        except Exception as ex:
-            print("[V43_2_SYNC_PUB_ERR]", ex, flush=True)
-    sl = getattr(_V43_TLS, "ch_edit_slot", None)
-    if sl in ("public", "vip"):
-        _V43_TLS.ch_edit_slot = None
-        try:
-            _v43_sync_channel_to_pub(sl)
-        except Exception as ex:
-            print("[V43_2_SYNC_CH_ERR]", ex, flush=True)
-
-
-def _v43_make_sync_wrap(orig_fn):
-    def _wrapped(*args, **kwargs):
-        _v43_flush_pending_sync()
-        return orig_fn(*args, **kwargs)
-    _wrapped._v43_2_wrapped = True
-    return _wrapped
-
-
-for _v43_fn_name in list(globals().keys()):
-    _v43_fn = globals().get(_v43_fn_name)
-    if callable(_v43_fn) and (not getattr(_v43_fn, "_v43_2_wrapped", False)):
-        if _v43_fn_name in ("view_publish_control", "_edit_or_send", "_v37_inject_kb") or (
-            _v43_fn_name.startswith("view_") and ("ch" in _v43_fn_name or "pub" in _v43_fn_name)
-        ):
-            globals()[_v43_fn_name] = _v43_make_sync_wrap(_v43_fn)
-
 # [APEX_FIX_V43_3_TIME_12H]
 import re as _v43_3_re
 
@@ -5300,3 +5025,172 @@ if callable(globals().get("install")) and not getattr(install, "_v43_3_t12", Fal
             ns["tg_call"] = _v43_3_tg_call
         return res
     install._v43_3_t12 = True
+
+# [APEX_MASTER_V45_DECOUPLE]
+import json as _v45_json
+import os as _v45_os
+import pathlib as _v45_pl
+import sqlite3 as _v45_sql
+import requests as _v45_req
+from requests.adapters import HTTPAdapter as _v45_HTTPAdapter
+
+_V45_SESS = None
+
+
+def _v45_set_pub_state(pub_on: bool, vip_on: bool):
+    p_on = bool(pub_on)
+    v_on = bool(vip_on)
+    m_on = p_on or v_on
+    set_setting("pub_public", "1" if p_on else "0")
+    set_setting("pub_vip", "1" if v_on else "0")
+    set_setting("pub_master", "1" if m_on else "0")
+    set_setting("channel_enabled", "1" if m_on else "0")
+    try:
+        CHM.update_channel_cfg("public", enabled=p_on)
+        CHM.update_channel_cfg("vip", enabled=v_on)
+    except Exception:
+        pass
+    try:
+        st = _V37_NS.get("ST")
+        if isinstance(st, dict):
+            st["paused"] = (not m_on)
+        acl = _V37_NS.get("ACL") or STATE.get("acl")
+        if acl and hasattr(acl, "set_setting"):
+            acl.set_setting("channel_enabled", "1" if m_on else "0")
+    except Exception:
+        pass
+    return m_on, p_on, v_on
+
+
+def _v45_sync_from_channel_slot(slot: str):
+    sl = "vip" if str(slot or "").lower() == "vip" else "public"
+    pub_en = bool((CHM.get_channel_cfg("public") or {}).get("enabled", True))
+    vip_en = bool((CHM.get_channel_cfg("vip") or {}).get("enabled", True))
+    if sl == "public":
+        other_vip = get_setting("pub_vip", "1" if vip_en else "0") == "1"
+        return _v45_set_pub_state(pub_en, other_vip)
+    other_pub = get_setting("pub_public", "1" if pub_en else "0") == "1"
+    return _v45_set_pub_state(other_pub, vip_en)
+
+
+def _v37_pub_flags():
+    p_on = (get_setting("pub_public", "1") == "1") and bool((CHM.get_channel_cfg("public") or {}).get("enabled", True))
+    v_on = (get_setting("pub_vip", "1") == "1") and bool((CHM.get_channel_cfg("vip") or {}).get("enabled", True))
+    m_on = p_on or v_on
+    return m_on, p_on, v_on
+
+
+def _v37_sync_relay_flags():
+    m_on, p_on, v_on = _v37_pub_flags()
+    any_on = p_on or v_on
+    try:
+        st = _V37_NS.get("ST")
+        if isinstance(st, dict):
+            st["paused"] = (not any_on)
+        acl = _V37_NS.get("ACL") or STATE.get("acl")
+        if acl and hasattr(acl, "set_setting"):
+            acl.set_setting("channel_enabled", "1" if any_on else "0")
+    except Exception:
+        pass
+
+
+def _v37_apply_pub_action(act: str) -> str:
+    _, p_on, v_on = _v37_pub_flags()
+    if act == "tog_public":
+        _v45_set_pub_state(not p_on, v_on)
+        return "⏸️ تم إيقاف النشر في القناة العامة فقط" if p_on else "🟢 تم تشغيل النشر في القناة العامة فقط"
+    if act == "tog_vip":
+        _v45_set_pub_state(p_on, not v_on)
+        return "⏸️ تم إيقاف النشر في القناة الخاصة (VIP) فقط" if v_on else "🟢 تم تشغيل النشر في القناة الخاصة (VIP) فقط"
+    if act in ("both_on", "master_on"):
+        _v45_set_pub_state(True, True)
+        return "🚀 تم تشغيل النشر في القناتين معاً (العامة + VIP)"
+    if act in ("both_off", "master_off"):
+        _v45_set_pub_state(False, False)
+        return "🛑 تم إيقاف النشر في القناتين معاً"
+    if act == "only_vip":
+        _v45_set_pub_state(False, True)
+        return "💎 تم تحويل النشر إلى القناة الخاصة (VIP) فقط"
+    if act == "only_public":
+        _v45_set_pub_state(True, False)
+        return "🌐 تم تحويل النشر إلى القناة العامة فقط"
+    _v37_sync_relay_flags()
+    return "✅ تم التحديث"
+
+
+def _v45_direct_tg_send(payload: dict) -> dict:
+    global _V45_SESS
+    tok = str(STATE.get("token") or "").strip()
+    if not tok:
+        env_p = _v45_pl.Path.home() / "Trading_bot_777" / ".env"
+        if env_p.exists():
+            for ln in env_p.read_text("utf-8", "ignore").splitlines():
+                if "=" in ln and not ln.strip().startswith("#"):
+                    k, v = ln.split("=", 1)
+                    if k.strip() in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "TG_TOKEN"):
+                        tok = v.split("#", 1)[0].strip().strip('"').strip("'")
+                        break
+    if not tok:
+        return {"ok": False, "description": "missing bot token"}
+    if _V45_SESS is None:
+        s = _v45_req.Session()
+        ad = _v45_HTTPAdapter(pool_connections=2, pool_maxsize=4)
+        s.mount("https://", ad)
+        s.mount("http://", ad)
+        s.proxies = TOR_PROXIES
+        _V45_SESS = s
+    try:
+        r = _V45_SESS.post(f"https://api.telegram.org/bot{tok}/sendMessage", json=payload, timeout=18)
+        return r.json()
+    except Exception as ex:
+        return {"ok": False, "description": str(ex)}
+
+
+def _v45_handle_chtest_independent(data: str, cb_id: str, cid: int = 0, mid: int = 0):
+    parts = str(data or "").split(":")
+    slot = parts[2] if len(parts) >= 3 and parts[2] in ("public", "vip") else "public"
+    cfg = CHM.get_channel_cfg(slot) or {}
+    tcid = str(cfg.get("chat_id") or "").strip()
+    if not tcid:
+        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⚠️ اربط القناة أولاً!", "show_alert": True})
+        return
+    px = FUSION.fetch_last_price("XAUUSD") or 3700.0
+    ev = {
+        "type": "TRADE_OPEN",
+        "symbol": "XAUUSD",
+        "side": "BUY",
+        "trade_id": f"TST{int(time.time()) % 1000}",
+        "entry": round(px, 2),
+        "reentry": round(px - 3.0, 2),
+        "sl": round(px - 6.5, 2),
+        "tp1": round(px + 5.8, 2),
+        "tp2": round(px + 11.5, 2),
+        "tp3": round(px + 17.5, 2),
+        "is_test": True,
+    }
+    try:
+        fmt_res = CHM.format_signal_for_channel(ev, cfg, FUSION)
+        txt = fmt_res[0] if isinstance(fmt_res, tuple) else str(fmt_res)
+    except Exception as ex:
+        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ خطأ تنسيق: {ex}"[:180], "show_alert": True})
+        return
+    pl = {
+        "chat_id": tcid,
+        "text": txt,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+        "protect_content": bool(cfg.get("protect_content")),
+        "disable_notification": bool(cfg.get("silent_mode")),
+    }
+    res = _v45_direct_tg_send(pl)
+    lbl = "VIP الخاصة" if slot == "vip" else "العامة"
+    if isinstance(res, dict) and res.get("ok"):
+        notice = f"أُرسلت صفقة الفحص إلى قناة {lbl} فقط (مستقل عن حالة النشر) ✅"
+        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"✅ تم الفحص في {lbl} فقط"})
+    else:
+        desc = str((res or {}).get("description") or "فشل الإرسال")
+        notice = f"فشل الفحص: {desc}"
+        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ {desc}"[:180], "show_alert": True})
+    if cid and mid:
+        t, kb = view_channel_settings(slot, notice)
+        _edit_or_send(cid, mid, t, kb)
