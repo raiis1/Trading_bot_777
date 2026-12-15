@@ -579,7 +579,7 @@ class TradeTracker:
                     "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": note, "is_training": is_priv,
                 })
                 print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({calc_pips(tot_usd):+d} pips | {tot_r:+.2f}R) | {ci['lessons']}", flush=True)
-                if (not is_priv) and (tot_r < -0.05 or st in ("SL_HIT", "EARLY_LOSS_CUT")):
+                if (not is_priv) and (not pathlib.Path.home().joinpath("Trading_bot_777/apex_v42_channel_clean.py").exists()) and (tot_r < -0.05 or st in ("SL_HIT", "EARLY_LOSS_CUT")):
                     try:
                         _sd39 = "🟢 شراء" if t.get("side") == "BUY" else "🔴 بيع"
                         _pips39 = calc_pips(tot_usd)
@@ -841,3 +841,5 @@ try:
     _v40_mod.attach_main_v40(RelayBridge)
 except Exception as _v40_err:
     print(f"[V40_HOOK_WARN:main.py] {_v40_err}", flush=True)
+
+# [APEX_UPGRADE_V42_CLEAN_CHANNELS]

@@ -3130,6 +3130,27 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            # [V42_NATIVE_SL_TOGGLE]
+            if data.startswith("apexui:v42sl:tog:"):
+                if not is_admin(uid, uname):
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 للمطور والإدارة فقط.", "show_alert": True})
+                    return
+                try:
+                    import apex_v42_channel_clean as _v42u
+                    slot42 = data.split(":")[-1]
+                    hid42 = _v42u.toggle_sl_hidden(slot42)
+                    toast42 = "⛔️ تم إخفاء تحديثات الستوب من القناة 🔴" if hid42 else "⛔️ تم تفعيل تحديثات الستوب في القناة 🟢"
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": toast42[:180]})
+                    if slot42 in ("public", "vip") and callable(globals().get("view_channel_cfg")):
+                        t42, kb42 = view_channel_cfg(slot42)
+                    else:
+                        t42, kb42 = view_publish_control(toast42)
+                    _edit_or_send(cid, mid, t42, kb42)
+                except Exception as _e42:
+                    print(f"[V42_SL_UI_ERR] {_e42}", flush=True)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ خطأ: {_e42}"[:180], "show_alert": True})
+                return
+
             # [V40_NATIVE_ALERTS_UI]
             if data == "apexui:v40alerts" or data.startswith("apexui:v40alerts:") or data.startswith("apexui:v40addadm:"):
                 if not is_admin(uid, uname):
@@ -4760,4 +4781,166 @@ if callable(globals().get("install")) and not getattr(install, "_v40_wrapped", F
             threading.Thread(target=_v40_pulse_loop, daemon=True).start()
         return res
     install._v40_wrapped = True
+
+
+
+# [APEX_UPGRADE_V42_CLEAN_CHANNELS]
+def _v42_slot_from_chat(chat_id_str: str) -> str:
+    cid_s = str(chat_id_str or "").strip()
+    try:
+        pub_cid = str((CHM.get_channel_cfg("public") or {}).get("chat_id") or STATE.get("channel_id") or "").strip()
+        vip_cid = str((CHM.get_channel_cfg("vip") or {}).get("chat_id") or "").strip()
+        if vip_cid and cid_s == vip_cid:
+            return "vip"
+        if pub_cid and cid_s == pub_cid:
+            return "public"
+    except Exception:
+        pass
+    return "public"
+
+
+def _v42_inject_sl_buttons(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        return payload
+    rm = payload.get("reply_markup")
+    if not isinstance(rm, dict):
+        return payload
+    kb = rm.get("inline_keyboard")
+    if not isinstance(kb, list) or not kb:
+        return payload
+    cid_s = str(payload.get("chat_id") or "").strip()
+    if cid_s.startswith("@") or cid_s.startswith("-100"):
+        return payload
+
+    cbs = {b.get("callback_data", "") for row in kb if isinstance(row, list) for b in row if isinstance(b, dict)}
+    if any(c.startswith("apexui:v42sl:") for c in cbs):
+        return payload
+
+    try:
+        import apex_v42_channel_clean as _v42
+    except Exception:
+        return payload
+
+    # 1) Inside single Channel Settings screen (Public or VIP)
+    if "apexui:channels" in cbs and ("apexui:ask:set_ch_public" in cbs or "apexui:ask:set_ch_vip" in cbs):
+        slot = "vip" if "apexui:ask:set_ch_vip" in cbs else "public"
+        hid = _v42.is_sl_hidden(slot)
+        btn = [{
+            "text": ("⛔️ تحديثات الستوب: 🔴 مخفي" if hid else "⛔️ تحديثات الستوب: 🟢 شغّال"),
+            "callback_data": f"apexui:v42sl:tog:{slot}",
+        }]
+        new_kb = list(kb)
+        new_kb.insert(1, btn)
+        new_pl = dict(payload)
+        new_rm = dict(rm)
+        new_rm["inline_keyboard"] = new_kb
+        new_pl["reply_markup"] = new_rm
+        return new_pl
+
+    # 2) Inside Publish Control Center screen
+    if any(c.startswith("apexui:pubset:") for c in cbs):
+        any_hid = _v42.are_any_sl_hidden()
+        btn = [{
+            "text": ("⛔️ تحديثات الستوب بالقنوات: 🔴 مخفي — اضغط للإظهار" if any_hid else "⛔️ تحديثات الستوب بالقنوات: 🟢 ظاهرة — اضغط للإخفاء"),
+            "callback_data": "apexui:v42sl:tog:all",
+        }]
+        new_kb = list(kb)
+        new_kb.insert(max(len(new_kb) - 1, 0), btn)
+        new_pl = dict(payload)
+        new_rm = dict(rm)
+        new_rm["inline_keyboard"] = new_kb
+        new_pl["reply_markup"] = new_rm
+        return new_pl
+
+    return payload
+
+
+if callable(globals().get("_v37_inject_kb")) and not getattr(_v37_inject_kb, "_v42_wrapped", False):
+    _v42_orig_inj = _v37_inject_kb
+    def _v37_inject_kb(payload):
+        return _v42_inject_sl_buttons(_v42_orig_inj(payload))
+    _v37_inject_kb._v42_wrapped = True
+
+
+# Wrap _send_to_channel so channel updates have ZERO numbers and respect Stop-Loss hide toggle
+if callable(globals().get("_send_to_channel")) and not getattr(_send_to_channel, "_v42_wrapped", False):
+    _v42_orig_send_ch = _send_to_channel
+    def _send_to_channel(cfg, *args, **kwargs):
+        try:
+            import apex_v42_channel_clean as _v42
+            slot = str((cfg or {}).get("slot") or "").lower().strip()
+            if not slot:
+                slot = _v42_slot_from_chat(str((cfg or {}).get("chat_id") or ""))
+
+            # Transform text argument whether passed positionally or via kwargs
+            new_args = list(args)
+            new_kwargs = dict(kwargs)
+            transformed = False
+            for idx, val in enumerate(new_args):
+                if isinstance(val, str) and len(val.strip()) >= 3:
+                    ntxt, changed = _v42.transform_channel_text(val, slot)
+                    if changed:
+                        if ntxt is None:
+                            return {"ok": True, "skipped": "v42_sl_hidden"}
+                        new_args[idx] = ntxt
+                        transformed = True
+                        break
+            if (not transformed) and isinstance(new_kwargs.get("text"), str):
+                ntxt, changed = _v42.transform_channel_text(new_kwargs["text"], slot)
+                if changed:
+                    if ntxt is None:
+                        return {"ok": True, "skipped": "v42_sl_hidden"}
+                    new_kwargs["text"] = ntxt
+            return _v42_orig_send_ch(cfg, *new_args, **new_kwargs)
+        except Exception:
+            return _v42_orig_send_ch(cfg, *args, **kwargs)
+    _send_to_channel._v42_wrapped = True
+
+
+# Fallback guard on pro_tg_api for any direct channel sendMessage
+if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v42_wrapped", False):
+    _v42_orig_ptg = pro_tg_api
+    def pro_tg_api(method, payload=None, *args, **kwargs):
+        if method == "sendMessage" and isinstance(payload, dict):
+            cid_s = str(payload.get("chat_id") or "").strip()
+            if cid_s.startswith("-100") or cid_s.startswith("@"):
+                try:
+                    import apex_v42_channel_clean as _v42
+                    slot = _v42_slot_from_chat(cid_s)
+                    ntxt, changed = _v42.transform_channel_text(str(payload.get("text") or ""), slot)
+                    if changed:
+                        if ntxt is None:
+                            return {"ok": True, "skipped": "v42_sl_hidden"}
+                        payload = dict(payload)
+                        payload["text"] = ntxt
+                except Exception:
+                    pass
+        return _v42_orig_ptg(method, payload, *args, **kwargs)
+    pro_tg_api._v42_wrapped = True
+
+
+# Route exact-number trade win/loss & milestone summaries to Owner Private DM
+if callable(globals().get("install")) and not getattr(install, "_v42_wrapped", False):
+    _v42_orig_install = install
+    def install(ns):
+        res = _v42_orig_install(ns)
+        orig_de = ns.get("dispatch_event")
+        if callable(orig_de) and not getattr(orig_de, "_v42_wrapped", False):
+            def _v42_dispatch_event(ev):
+                out = orig_de(ev)
+                try:
+                    if isinstance(ev, dict) and str(ev.get("type") or "").upper() == "TRADE_UPDATE":
+                        import apex_v42_channel_clean as _v42
+                        dm_txt = _v42.format_dev_trade_dm(ev)
+                        if dm_txt and _v42.should_send_dev_dm(ev):
+                            send_fn = globals().get("_v40_raw_tg_send") or pro_tg_api
+                            for oid in _v39_owner_ids():
+                                send_fn("sendMessage", {"chat_id": int(oid), "text": dm_txt, "parse_mode": "HTML"})
+                except Exception as _ex42:
+                    print(f"[V42_DEV_DM_ERR] {_ex42}", flush=True)
+                return out
+            _v42_dispatch_event._v42_wrapped = True
+            ns["dispatch_event"] = _v42_dispatch_event
+        return res
+    install._v42_wrapped = True
 
