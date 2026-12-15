@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-APEX-DNA v42.0 — Number-Free Channel Trade Updates, Stop-Loss Channel Visibility Toggle,
-and Exact-Points Private Developer Trade Reports.
+APEX-DNA v42.1 — Stage-Accurate Number-Free Channel Updates, Per-Trade Deduplication,
+Stop-Loss Visibility Toggle & Exact-Points Developer DM Reports.
 """
 import html
 import pathlib
@@ -15,7 +15,10 @@ OMEGA_DB = BOT_DIR / "data" / "apex_omega.db"
 OMEGA_DB.parent.mkdir(parents=True, exist_ok=True)
 
 _LOCK = threading.RLock()
+_TLS = threading.local()
 _DM_DEDUP = {}
+_CH_SENT_ONCE = {}   # (slot, trade_key, kind) -> ts
+_CH_BOOK_CD = {}     # (slot, trade_key) -> ts
 
 
 def _conn() -> sqlite3.Connection:
@@ -45,6 +48,22 @@ def init_v42_db() -> None:
 
 
 init_v42_db()
+
+
+def set_event_ctx(ev) -> None:
+    _TLS.ev = ev if isinstance(ev, dict) else None
+
+
+def get_event_ctx():
+    return getattr(_TLS, "ev", None)
+
+
+def set_in_channel_send(flag: bool) -> None:
+    _TLS.in_ch_send = bool(flag)
+
+
+def is_in_channel_send() -> bool:
+    return bool(getattr(_TLS, "in_ch_send", False))
 
 
 def is_sl_hidden(slot: str = "public") -> bool:
@@ -82,29 +101,48 @@ def toggle_sl_hidden(slot: str = "all") -> bool:
                 return new_hide
 
 
-def transform_channel_text(text: str, slot: str = "public"):
-    """
-    Keep numbers ONLY on initial signals and periodic reports.
-    All trade updates in channels become clean, number-free Arabic phrases:
-      - Re-entry: 'تفعل التعزيز 🔥🔥'
-      - Book/Secure: 'احجز وامن 🔥🔥'
-      - Stop Loss: '⛔️ ستوب معوضة إن شاء الله' (or None if hidden)
-      - Profit/TP: clean profit text with zero price/pip numbers
-    """
-    if not isinstance(text, str) or not text.strip():
-        return text, False
+def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
+    """Return True if allowed to send, False if duplicate/rate-limited."""
+    if not trade_key:
+        return True
+    now = time.time()
+    s = str(slot or "public").lower()
+    with _LOCK:
+        if len(_CH_SENT_ONCE) > 500:
+            cut = now - 21600.0
+            for k in list(_CH_SENT_ONCE.keys()):
+                if _CH_SENT_ONCE[k] < cut:
+                    del _CH_SENT_ONCE[k]
+        if len(_CH_BOOK_CD) > 300:
+            cut2 = now - 3600.0
+            for k in list(_CH_BOOK_CD.keys()):
+                if _CH_BOOK_CD[k] < cut2:
+                    del _CH_BOOK_CD[k]
 
-    t = text.strip()
+        if kind == "BOOK":
+            bkey = (s, trade_key)
+            if bkey in _CH_BOOK_CD and (now - _CH_BOOK_CD[bkey]) < 180.0:
+                return False
+            _CH_BOOK_CD[bkey] = now
+            return True
 
-    # 1) Never alter initial trade signals (keep all entry, re-entry, TP1-3, SL numbers)
+        # Strictly ONCE per trade per channel for REENTRY, SL, TP1/2/3, BE_CLOSE, PROFIT_CLOSE
+        okey = (s, trade_key, kind)
+        if okey in _CH_SENT_ONCE and (now - _CH_SENT_ONCE[okey]) < 21600.0:
+            return False
+        _CH_SENT_ONCE[okey] = now
+        return True
+
+
+def _is_protected_message(t: str) -> bool:
+    # 1) Initial trade signal card -> MUST keep all numbers
     if (
         ("نقطة الدخول" in t and ("SL" in t or "TP" in t or "وقف الخسارة" in t))
         or ("GOLD BUY" in t and "TP" in t)
         or ("GOLD SELL" in t and "TP" in t)
     ):
-        return text, False
-
-    # 2) Never alter periodic reports (Daily / Weekly / Monthly summaries)
+        return True
+    # 2) Periodic / closing day reports -> MUST keep all numbers
     if any(
         k in t
         for k in (
@@ -115,55 +153,153 @@ def transform_channel_text(text: str, slot: str = "public"):
             "حصيلة الأسبوع",
             "حصيلة الشهر",
             "إجمالي النقاط",
+            "ختام يومنا",
+            "صفقات رابحة",
         )
     ):
+        return True
+    return False
+
+
+_REENTRY_STAGES = {"REENTRY_ACTIVE", "REENTRY_HIT", "REENTRY", "REENTRY_TRIGGERED"}
+_BOOK_STAGES = {
+    "QUICK_PROFIT",
+    "BE_SECURE",
+    "BE_MOVED",
+    "SECURE",
+    "DYNAMIC_SECURE",
+    "TRAIL_SL",
+    "TRAIL_UPDATE",
+    "TRAILING",
+    "TP1_BOOK",
+    "TP2_BOOK",
+    "PARTIAL_BOOK",
+    "REENTRY_PROFIT",
+    "CLOSE_ENTRY_KEEP_ADD",
+    "CLOSE_ADD_KEEP_ENTRY",
+    "PROFIT_BOOK",
+}
+_SL_STAGES = {"SL_HIT", "EARLY_LOSS_CUT", "LOSS_EXIT"}
+
+
+def _classify_from_event(ev: dict):
+    """Exact classification using the engine event stage (zero text guesswork)."""
+    if not isinstance(ev, dict):
+        return None
+    if str(ev.get("type") or "").upper() != "TRADE_UPDATE":
+        return None
+    st = str(ev.get("stage") or "").upper().strip()
+    if not st:
+        return None
+
+    raw_pips = ev.get("total_pips") if ev.get("total_pips") is not None else ev.get("pips")
+    pips = float(raw_pips) if raw_pips is not None else None
+    raw_r = ev.get("total_r") if ev.get("total_r") is not None else ev.get("pnl_r")
+    pnl_r = float(raw_r) if raw_r is not None else None
+
+    if st in _REENTRY_STAGES:
+        return ("REENTRY", "تفعل التعزيز 🔥🔥")
+    if st in _BOOK_STAGES:
+        return ("BOOK", "احجز وامن 🔥🔥")
+    if st in _SL_STAGES:
+        return ("SL", "⛔️ ستوب معوضة إن شاء الله")
+    if st in ("TP3_HIT", "TP3"):
+        return ("TP3", "🎯 تم ضرب الهدف الثالث 🔥🔥")
+    if st in ("TP2_HIT", "TP2"):
+        return ("TP2", "🎯 تم ضرب الهدف الثاني 🔥🔥")
+    if st in ("TP1_HIT", "TP1"):
+        return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
+    if st == "BE_HIT":
+        return ("BE_CLOSE", "🛡️ تم الخروج على تأمين الدخول بربح ✅")
+    if st in ("PROFIT_GUARD_EXIT", "EXIT_ALL_REENTRY_PROFIT", "TRAIL_STOP"):
+        if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
+            return ("SL", "⛔️ ستوب معوضة إن شاء الله")
+        return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
+    if st == "TIME_EXIT":
+        if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
+            return ("SL", "⛔️ ستوب معوضة إن شاء الله")
+        return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
+    return None
+
+
+def _classify_from_text(t: str):
+    """Safe fallback classifier when event stage is unavailable."""
+    # Strip misleading neutral phrases BEFORE checking for SL
+    t_clean = (
+        t.replace("بدون خسارة", "")
+        .replace("بلا خسارة", "")
+        .replace("صفر خسارة", "")
+        .replace("دون خسارة", "")
+    )
+
+    # 1) Final breakeven safe exit
+    if any(k in t for k in ("خرجت بأمان", "خروج تأمين", "تأمين الدخول")):
+        return ("BE_CLOSE", "🛡️ تم الخروج على تأمين الدخول بربح ✅")
+
+    # 2) Final TP hits (only if not an instruction to 'احجز وامن' mid-trade)
+    has_book_cmd = any(k in t for k in ("احجز", "أمن", "امن", "حرك الستوب", "رفع الستوب", "انقل الستوب", "تحديث الستوب", "أبقِ التعزيز", "ابقي التعزيز", "استمر أو خروج"))
+    if not has_book_cmd:
+        if any(k in t for k in ("الهدف الثالث", "الهدف 3", "TP3")):
+            return ("TP3", "🎯 تم ضرب الهدف الثالث 🔥🔥")
+        if any(k in t for k in ("الهدف الثاني", "الهدف 2", "TP2")):
+            return ("TP2", "🎯 تم ضرب الهدف الثاني 🔥🔥")
+        if any(k in t for k in ("الهدف الأول", "الهدف 1", "TP1", "هدف 1")):
+            return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
+
+    # 3) Book & Secure / Trailing Stop move (checked BEFORE Stop-Loss!)
+    if has_book_cmd or any(k in t for k in ("تأمين", "حجز")):
+        return ("BOOK", "احجز وامن 🔥🔥")
+
+    # 4) Re-entry activated ONLY (not 'أبقِ التعزيز' or profit mentions)
+    if ("ربح" not in t) and any(k in t for k in ("تفعل التعزيز", "تفعيل التعزيز", "دخول التعزيز")):
+        return ("REENTRY", "تفعل التعزيز 🔥🔥")
+
+    # 5) Genuine Stop-Loss ONLY
+    is_real_sl = (
+        any(k in t_clean for k in ("معوضة", "ضرب الستوب", "SL_HIT", "EARLY_LOSS_CUT"))
+        or ("⛔" in t_clean and ("ستوب" in t_clean or "خسارة" in t_clean))
+        or (bool(re.search(r"-\d+(?:\.\d+)?\s*نقطة", t_clean)) and ("ربح +" not in t_clean))
+    )
+    if is_real_sl:
+        return ("SL", "⛔️ ستوب معوضة إن شاء الله")
+
+    # 6) Generic profit close
+    if any(k in t for k in ("ربح", "أرباح", "إغلاق")):
+        return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
+
+    return None
+
+
+def transform_channel_text(text: str, slot: str = "public", ev: dict = None, reply_id=None):
+    if not isinstance(text, str) or not text.strip():
         return text, False
 
-    # 3) Stop-Loss / Loss Exit updates
-    is_sl = any(k in t for k in ("ستوب", "معوضة", "SL_HIT", "EARLY_LOSS_CUT", "ضرب الستوب", "خسارة"))
-    if (not is_sl) and re.search(r"-\d+(?:\.\d+)?\s*نقطة", t):
-        is_sl = True
+    t = text.strip()
+    if _is_protected_message(t):
+        return text, False
 
-    if is_sl:
-        if is_sl_hidden(slot):
-            return None, True
-        return "⛔️ ستوب معوضة إن شاء الله", True
+    ctx_ev = ev if isinstance(ev, dict) else get_event_ctx()
+    classified = _classify_from_event(ctx_ev) or _classify_from_text(t)
+    if not classified:
+        return text, False
 
-    # 4) Re-entry activated
-    if any(k in t for k in ("التعزيز", "تفعيل التعزيز", "تفعل التعزيز", "REENTRY")):
-        return "تفعل التعزيز 🔥🔥", True
+    kind, out_txt = classified
 
-    # 5) Booking & Securing (before final exit)
-    is_final_exit = any(
-        k in t
-        for k in (
-            "خرجت بأمان",
-            "إغلاق",
-            "تم ضرب الهدف",
-            "TP1",
-            "TP2",
-            "TP3",
-            "الهدف الأول",
-            "الهدف الثاني",
-            "الهدف الثالث",
-        )
-    )
-    if (not is_final_exit) and any(k in t for k in ("احجز", "أمن", "امن", "تأمين", "حجز", "BE")):
-        return "احجز وامن 🔥🔥", True
+    # Hide Stop-Loss if user toggled SL off for this channel
+    if kind == "SL" and is_sl_hidden(slot):
+        return None, True
 
-    # 6) Take-Profit / Safe Exit / Profit Close (zero numbers)
-    if any(k in t for k in ("الهدف الثالث", "الهدف 3", "TP3")):
-        return "🎯 تم ضرب الهدف الثالث 🔥🔥", True
-    if any(k in t for k in ("الهدف الثاني", "الهدف 2", "TP2")):
-        return "🎯 تم ضرب الهدف الثاني 🔥🔥", True
-    if any(k in t for k in ("الهدف الأول", "الهدف 1", "TP1", "هدف 1")):
-        return "🎯 تم ضرب الهدف الأول 🔥🔥", True
-    if any(k in t for k in ("خرجت بأمان", "تأمين الدخول")):
-        return "🛡️ تم الخروج على تأمين الدخول بربح ✅", True
-    if any(k in t for k in ("ربح", "إغلاق", "أرباح")):
-        return "💰 تم إغلاق الصفقة على ربح ✅", True
+    # Build stable trade key for per-trade deduplication
+    tkey = ""
+    if isinstance(ctx_ev, dict) and ctx_ev.get("trade_uid"):
+        tkey = f"uid:{ctx_ev['trade_uid']}"
+    elif reply_id:
+        tkey = f"rep:{reply_id}"
 
-    return text, False
+    if tkey and (not _dedup_channel_kind(slot, tkey, kind)):
+        return None, True
+
+    return out_txt, True
 
 
 # =====================================================================
@@ -186,12 +322,9 @@ _FINAL_STAGES = {
 
 
 def format_dev_trade_dm(ev: dict) -> str:
-    if not isinstance(ev, dict):
+    if not isinstance(ev, dict) or ev.get("is_training"):
         return ""
-    if ev.get("is_training"):
-        return ""
-    et = str(ev.get("type") or "").upper()
-    if et != "TRADE_UPDATE":
+    if str(ev.get("type") or "").upper() != "TRADE_UPDATE":
         return ""
 
     tuid = str(ev.get("trade_uid") or "")
@@ -240,22 +373,17 @@ def format_dev_trade_dm(ev: dict) -> str:
             f"• <b>الصفقة أُغلقت على 0 نقطة</b> (<code>{px:.2f}</code>)</blockquote>"
         )
 
-    if stage in ("REENTRY_ACTIVE", "REENTRY"):
+    if stage in _REENTRY_STAGES:
         return (
             f"🔥 <b>تفعل التعزيز (#{html.escape(tuid)}):</b>\n"
             f"<blockquote>• الاتجاه: {side_ar} | سعر التعزيز: <code>{px:.2f}</code></blockquote>"
         )
-    if stage in ("QUICK_PROFIT", "BE_SECURE", "DYNAMIC_SECURE", "SECURE"):
+    if stage in _BOOK_STAGES:
         sl_part = f" | التأمين: <code>{new_sl:.2f}</code>" if new_sl > 0 else ""
         return (
             f"🛡️ <b>حجز وتأمين (#{html.escape(tuid)}):</b>\n"
             f"<blockquote>• الاتجاه: {side_ar} | السعر: <code>{px:.2f}</code>{sl_part}\n"
             f"• الربح الحالي: <b>{pips:+d} نقطة</b></blockquote>"
-        )
-    if stage in ("TP1_BOOK", "TP2_BOOK"):
-        return (
-            f"🎯 <b>حجز هدف جزئي (#{html.escape(tuid)}):</b>\n"
-            f"<blockquote>• الاتجاه: {side_ar} | السعر: <code>{px:.2f}</code> | الربح: <b>{pips:+d} نقطة</b></blockquote>"
         )
     return ""
 

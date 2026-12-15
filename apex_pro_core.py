@@ -4783,7 +4783,6 @@ if callable(globals().get("install")) and not getattr(install, "_v40_wrapped", F
     install._v40_wrapped = True
 
 
-
 # [APEX_UPGRADE_V42_CLEAN_CHANNELS]
 def _v42_slot_from_chat(chat_id_str: str) -> str:
     cid_s = str(chat_id_str or "").strip()
@@ -4821,7 +4820,6 @@ def _v42_inject_sl_buttons(payload: dict) -> dict:
     except Exception:
         return payload
 
-    # 1) Inside single Channel Settings screen (Public or VIP)
     if "apexui:channels" in cbs and ("apexui:ask:set_ch_public" in cbs or "apexui:ask:set_ch_vip" in cbs):
         slot = "vip" if "apexui:ask:set_ch_vip" in cbs else "public"
         hid = _v42.is_sl_hidden(slot)
@@ -4837,7 +4835,6 @@ def _v42_inject_sl_buttons(payload: dict) -> dict:
         new_pl["reply_markup"] = new_rm
         return new_pl
 
-    # 2) Inside Publish Control Center screen
     if any(c.startswith("apexui:pubset:") for c in cbs):
         any_hid = _v42.are_any_sl_hidden()
         btn = [{
@@ -4862,7 +4859,6 @@ if callable(globals().get("_v37_inject_kb")) and not getattr(_v37_inject_kb, "_v
     _v37_inject_kb._v42_wrapped = True
 
 
-# Wrap _send_to_channel so channel updates have ZERO numbers and respect Stop-Loss hide toggle
 if callable(globals().get("_send_to_channel")) and not getattr(_send_to_channel, "_v42_wrapped", False):
     _v42_orig_send_ch = _send_to_channel
     def _send_to_channel(cfg, *args, **kwargs):
@@ -4871,33 +4867,42 @@ if callable(globals().get("_send_to_channel")) and not getattr(_send_to_channel,
             slot = str((cfg or {}).get("slot") or "").lower().strip()
             if not slot:
                 slot = _v42_slot_from_chat(str((cfg or {}).get("chat_id") or ""))
+            rep_id = kwargs.get("reply_to_message_id") or kwargs.get("reply_to")
+            if rep_id is None:
+                for val in args:
+                    if isinstance(val, int) and val > 0:
+                        rep_id = val
+                        break
 
-            # Transform text argument whether passed positionally or via kwargs
             new_args = list(args)
             new_kwargs = dict(kwargs)
             transformed = False
             for idx, val in enumerate(new_args):
                 if isinstance(val, str) and len(val.strip()) >= 3:
-                    ntxt, changed = _v42.transform_channel_text(val, slot)
+                    ntxt, changed = _v42.transform_channel_text(val, slot, reply_id=rep_id)
                     if changed:
                         if ntxt is None:
-                            return {"ok": True, "skipped": "v42_sl_hidden"}
+                            return {"ok": True, "skipped": "v42_filtered_or_dedup"}
                         new_args[idx] = ntxt
                         transformed = True
                         break
             if (not transformed) and isinstance(new_kwargs.get("text"), str):
-                ntxt, changed = _v42.transform_channel_text(new_kwargs["text"], slot)
+                ntxt, changed = _v42.transform_channel_text(new_kwargs["text"], slot, reply_id=rep_id)
                 if changed:
                     if ntxt is None:
-                        return {"ok": True, "skipped": "v42_sl_hidden"}
+                        return {"ok": True, "skipped": "v42_filtered_or_dedup"}
                     new_kwargs["text"] = ntxt
-            return _v42_orig_send_ch(cfg, *new_args, **new_kwargs)
+
+            _v42.set_in_channel_send(True)
+            try:
+                return _v42_orig_send_ch(cfg, *new_args, **new_kwargs)
+            finally:
+                _v42.set_in_channel_send(False)
         except Exception:
             return _v42_orig_send_ch(cfg, *args, **kwargs)
     _send_to_channel._v42_wrapped = True
 
 
-# Fallback guard on pro_tg_api for any direct channel sendMessage
 if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v42_wrapped", False):
     _v42_orig_ptg = pro_tg_api
     def pro_tg_api(method, payload=None, *args, **kwargs):
@@ -4906,20 +4911,21 @@ if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v42_wrapp
             if cid_s.startswith("-100") or cid_s.startswith("@"):
                 try:
                     import apex_v42_channel_clean as _v42
-                    slot = _v42_slot_from_chat(cid_s)
-                    ntxt, changed = _v42.transform_channel_text(str(payload.get("text") or ""), slot)
-                    if changed:
-                        if ntxt is None:
-                            return {"ok": True, "skipped": "v42_sl_hidden"}
-                        payload = dict(payload)
-                        payload["text"] = ntxt
+                    if not _v42.is_in_channel_send():
+                        slot = _v42_slot_from_chat(cid_s)
+                        rep_id = payload.get("reply_to_message_id")
+                        ntxt, changed = _v42.transform_channel_text(str(payload.get("text") or ""), slot, reply_id=rep_id)
+                        if changed:
+                            if ntxt is None:
+                                return {"ok": True, "skipped": "v42_filtered_or_dedup"}
+                            payload = dict(payload)
+                            payload["text"] = ntxt
                 except Exception:
                     pass
         return _v42_orig_ptg(method, payload, *args, **kwargs)
     pro_tg_api._v42_wrapped = True
 
 
-# Route exact-number trade win/loss & milestone summaries to Owner Private DM
 if callable(globals().get("install")) and not getattr(install, "_v42_wrapped", False):
     _v42_orig_install = install
     def install(ns):
@@ -4927,10 +4933,18 @@ if callable(globals().get("install")) and not getattr(install, "_v42_wrapped", F
         orig_de = ns.get("dispatch_event")
         if callable(orig_de) and not getattr(orig_de, "_v42_wrapped", False):
             def _v42_dispatch_event(ev):
-                out = orig_de(ev)
                 try:
-                    if isinstance(ev, dict) and str(ev.get("type") or "").upper() == "TRADE_UPDATE":
-                        import apex_v42_channel_clean as _v42
+                    import apex_v42_channel_clean as _v42
+                    _v42.set_event_ctx(ev)
+                except Exception:
+                    _v42 = None
+                try:
+                    out = orig_de(ev)
+                finally:
+                    if _v42 is not None:
+                        _v42.set_event_ctx(None)
+                try:
+                    if _v42 is not None and isinstance(ev, dict) and str(ev.get("type") or "").upper() == "TRADE_UPDATE":
                         dm_txt = _v42.format_dev_trade_dm(ev)
                         if dm_txt and _v42.should_send_dev_dm(ev):
                             send_fn = globals().get("_v40_raw_tg_send") or pro_tg_api
