@@ -606,12 +606,12 @@ class SupremeCouncil16:
                 "veto": True, "veto_reason": reports["news"]["reason"],
                 "side": None, "score": 0.0, "agree_pct": 0.0, "agree_count": 0, "active_voters": 0,
                 "reports": reports, "summary_lines": [f"{AGENT_META['news']['ar']}: {reports['news']['reason']}"],
-                "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"], "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
+                "policy": dict(self.policy), "hour_utc": reports["clock"]["hour_utc"], "session_code": ("ASIA" if reports["clock"]["hour_utc"] < 7 else ("LONDON" if reports["clock"]["hour_utc"] < 12 else ("OVERLAP" if reports["clock"]["hour_utc"] < 16 else "NY"))), "risk_pct": risk_pct, "elapsed_ms": elapsed_ms,
             }
 
         # 1) Live Spread Guard (reads latest Bid/Ask spread from MarketFeed telemetry)
         live_spread = 0.0
-        max_spread = float(os.getenv("MAX_SPREAD_USD", "1.15"))
+        max_spread = max(1.15, float(os.getenv("MAX_SPREAD_USD", "1.15")))
         try:
             _tp = Path.home() / "Trading_bot_777/data/live_telemetry.json"
             if _tp.exists():
@@ -689,7 +689,7 @@ class SupremeCouncil16:
             v = float((council_votes or {}).get(aid, 0.0))
             if (v * trade_dir) >= 0.25:
                 s = self.agent_stats[aid]
-                s["weight"] = float(np.clip(s["weight"] - 0.03, 0.35, 2.80))
+                s["weight"] = float(np.clip(s["weight"] - 0.03, 0.65, 1.60))
                 self.weights[aid] = s["weight"]
                 self._save_agent(aid)
         return "تأكيد خطأ الاتجاه وتخفيض وزن الخبراء المندفعين" 
@@ -790,9 +790,9 @@ class SupremeCouncil16:
             s = self.agent_stats[aid]
             aligned = (v * trade_dir) > 0
             if (aligned and is_win) or ((not aligned) and is_loss):
-                s["correct"] += 1; s["weight"] = float(np.clip(s["weight"] + 0.05 * wt, 0.35, 2.80))
+                s["correct"] += 1; s["weight"] = float(np.clip(s["weight"] + 0.05 * wt, 0.65, 1.60))
             elif (aligned and is_loss) or ((not aligned) and is_win):
-                s["wrong"] += 1; s["weight"] = float(np.clip(s["weight"] - 0.05 * wt, 0.35, 2.80))
+                s["wrong"] += 1; s["weight"] = float(np.clip(s["weight"] - 0.05 * wt, 0.65, 1.60))
             if aligned: s["total_r"] = round(s["total_r"] + pnl_r * wt, 4)
             self.weights[aid] = s["weight"]; self._save_agent(aid); updated += 1
 

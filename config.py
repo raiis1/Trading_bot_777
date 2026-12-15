@@ -29,9 +29,9 @@ TRAIL_STEP_USD = float(os.getenv("TRAIL_STEP_USD", "2.00"))
 # Sequential 1-by-1 High-Frequency Cadence (45-55/day default)
 TARGET_TRADES_MIN = int(os.getenv("TARGET_TRADES_MIN", "45"))
 TARGET_TRADES_MAX = int(os.getenv("TARGET_TRADES_MAX", "55"))
-MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "75"))
+MAX_DAILY_TRADES = 999999
 MAX_OPEN_TRADES = 1
-MIN_COOLDOWN_SEC = int(os.getenv("MIN_COOLDOWN_SEC", "15"))
+MIN_COOLDOWN_SEC = 15
 MAX_HOLD_MINUTES = int(os.getenv("MAX_HOLD_MINUTES", "24"))
 
 # 16-Expert Council Consensus & Learning

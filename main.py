@@ -25,9 +25,9 @@ from market_feed import MarketFeed
 BG_TZ = timezone(timedelta(hours=3))
 
 PACE_PRESETS = {
-    "FAST": {"label": "سريع (45–55 صفقة/يوم)", "min": 45, "max": 55, "cap": 75, "cool": 15, "hold": 24, "base": 0.13},
-    "BALANCED": {"label": "متوازن (30–45 صفقة/يوم)", "min": 30, "max": 45, "cap": 60, "cool": 30, "hold": 34, "base": 0.17},
-    "SNIPER": {"label": "قناص دقيق (18–28 صفقة/يوم)", "min": 18, "max": 28, "cap": 38, "cool": 80, "hold": 48, "base": 0.24},
+    "FAST": {"label": "سريع (45–55 صفقة/يوم)", "min": 45, "max": 55, "cap": 999999, "cool": 15, "hold": 24, "base": 0.13},
+    "BALANCED": {"label": "متوازن (30–45 صفقة/يوم)", "min": 30, "max": 45, "cap": 999999, "cool": 30, "hold": 34, "base": 0.17},
+    "SNIPER": {"label": "قناص دقيق (18–28 صفقة/يوم)", "min": 18, "max": 28, "cap": 999999, "cool": 80, "hold": 48, "base": 0.24},
 }
 
 CONSENSUS_LEVELS = {
@@ -690,6 +690,17 @@ def run_engine() -> None:
 
     while True:
         try:
+            # [V46_LIVE_META_SYNC]
+            try:
+                with brain._conn() as _mc:
+                    for _mk, _mv in _mc.execute("SELECT k, v FROM brain_meta WHERE k IN ('pace_key','cons_key')").fetchall():
+                        _dv = json.loads(_mv)
+                        if _mk == 'pace_key' and _dv in PACE_PRESETS:
+                            pace_key = _dv; brain.meta['pace_key'] = _dv
+                        elif _mk == 'cons_key' and _dv in CONSENSUS_LEVELS:
+                            cons_key = _dv; brain.meta['cons_key'] = _dv
+            except Exception:
+                pass
             preset = PACE_PRESETS[pace_key]
             cons_cfg = CONSENSUS_LEVELS[cons_key]
             m1, m5 = feed.fetch_mtf()
@@ -780,7 +791,7 @@ def run_engine() -> None:
                     if not any(t["strategy_id"] == cand["strategy_id"] for t in tracker.training_trades):
                         tracker.open_training(cand)
 
-                if dec is not None and len(tracker.live_trades) == 0 and cnt < preset["cap"] and (time.time() - tracker.last_close_ts) >= preset["cool"]:
+                if dec is not None and len(tracker.live_trades) == 0 and (time.time() - tracker.last_close_ts) >= preset["cool"]:
                     idx = cnt + 1
                     dec["is_training"] = stealth_mode
                     t_open = tracker.open_live(dec, idx)

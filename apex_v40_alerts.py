@@ -164,7 +164,7 @@ def m15_structure_check(m5: dict, side: str, h1_bias: str = "NEUTRAL"):
             return 2.0, m15_bias, "📐 توافق ثلاثي (M5+M15+H1) (+2%)"
         if m15_bias in ("BUY", "SELL") and m15_bias != side:
             ar_b = "صاعد" if m15_bias == "BUY" else "هابط"
-            return -2.5, m15_bias, f"⚠️ فريم 15د (M15) معاكس ({ar_b} | -2.5%)"
+            return -1.0, m15_bias, f"⚠️ فريم 15د (M15) معاكس ({ar_b} | -1%)"
         return 0.0, m15_bias, ""
     except Exception:
         return 0.0, "NEUTRAL", ""
@@ -265,7 +265,7 @@ def build_4h_pulse_text() -> str:
     dd_lbl = "🛡️ وضع حماية" if daily_r_pol <= -3.5 else "🟢 طبيعي"
 
     return (
-        f"⏱️ <b>الملخص الحي للبوت — {now_bg.strftime('%H:%M')} بغداد</b>\n"
+        f"⏱️ <b>الملخص الحي للبوت — {(now_bg.hour % 12 or 12):02d}:{now_bg.minute:02d} {'م' if now_bg.hour >= 12 else 'ص'} بغداد</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"📊 <b>أداء اليوم ({today_str}):</b>\n"
         f"• الصفقات: <code>{day_tot}</code> (✅ {day_w} | ❌ {day_l} | دقة <code>{wr:.0f}%</code>)\n"
@@ -307,7 +307,7 @@ def attach_main_v40(relay_cls) -> None:
             if isinstance(ev, dict) and str(ev.get("type") or "").upper() == "TRADE_UPDATE":
                 if not ev.get("is_training"):
                     st = str(ev.get("stage") or "").upper()
-                    pips = float(ev.get("pips") or ev.get("total_pips") or 0.0)
+                    pips = float(ev.get("pnl_pips") if ev.get("pnl_pips") is not None else (ev.get("pips") or ev.get("total_pips") or 0.0))
                     pnl_r = float(ev.get("pnl_r") or ev.get("total_r") or 0.0)
                     tuid = str(ev.get("trade_uid") or "")
                     side_ar = "🟢 شراء" if str(ev.get("side") or "").upper() == "BUY" else "🔴 بيع"

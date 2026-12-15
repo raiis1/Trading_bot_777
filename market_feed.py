@@ -62,7 +62,7 @@ class MarketFeed:
                                     rq = self.session.get("https://api.gold-api.com/price/XAU", timeout=3)
                                     if rq.status_code == 200:
                                         qpx = float((rq.json() or {}).get("price", 0.0))
-                                        if 1000.0 < qpx < 20000.0 and abs(mid - qpx) > 16.0:
+                                        if 1000.0 < qpx < 20000.0 and abs(mid - qpx) > 40.0:
                                             print(f"[QUORUM_GUARD] Rejected outlier tick SQ={mid} vs GoldAPI={qpx}", flush=True)
                                             if self._last_spot is not None:
                                                 return self._last_spot, f"{self._last_spot_src} (quorum-hold)"
@@ -73,7 +73,7 @@ class MarketFeed:
                                 import json as _json, pathlib as _pl
                                 _tp = _pl.Path.home() / "Trading_bot_777/data/live_telemetry.json"
                                 _tp.write_text(_json.dumps({
-                                    "ts": now, "bid": self.last_bid, "ask": self.last_ask,
+                                    "ts": now, "price": mid, "bid": self.last_bid, "ask": self.last_ask,
                                     "spread_usd": self.last_spread, "latency_ms": self.last_latency_ms,
                                     "src": "Swissquote-MT5"
                                 }), encoding="utf-8")

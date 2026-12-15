@@ -400,7 +400,7 @@ def analyze_cluster_consensus(reports: dict, side: str, agree_pct: float):
         adj -= 5.5
         notes.append(f"⚔️ تضارب عالٍ بين الخبراء ({int(conflict_idx*100)}% | -5.5%)")
 
-    adj = max(-3.5, min(2.5, adj))
+    adj = max(-1.5, min(2.5, adj))
     new_pct = round(max(0.0, min(99.5, agree_pct + adj)), 1)
     return new_pct, round(conflict_idx, 3), notes
 
@@ -435,7 +435,7 @@ def expert_matrix_adjustment(reports: dict, side: str, regime: str, session_code
                 elif wr <= 0.34 and tr < 0:
                     delta -= 1.2
                 n_used += 1
-        delta = round(max(-4.0, min(3.0, delta)), 1)
+        delta = round(max(-1.0, min(2.0, delta)), 1)
         if abs(delta) >= 0.9:
             return delta, f"🎯 معايرة خبراء الجلسة ({delta:+.1f}% | {n_used} خبير)"
     except Exception:
@@ -971,7 +971,7 @@ def attach_council(cls) -> None:
 
                     # Over-trading hourly cap (max 6 live entries/hour)
                     _RUNTIME["recent_open_ts"] = [t for t in _RUNTIME["recent_open_ts"] if (now - t) < 3600.0]
-                    if is_live_call and len(_RUNTIME["recent_open_ts"]) >= 12:
+                    if False and is_live_call and len(_RUNTIME["recent_open_ts"]) >= 12:
                         ag3 = round(min(ag3, 50.0), 1)
                         cnotes.append("🛑 حد الأمان الساعي (12 صفقة/ساعة)")
                         log_rejection("OVERTRADE_CAP", "تجاوز الحد الساعي الآمن (12 صفقة/ساعة)", side, _RUNTIME["last_price"], ag3, _RUNTIME["last_spread"])

@@ -1959,6 +1959,7 @@ def _safe_handle_ui(u: dict):
 
             elif data.startswith("apexui:eng:") and is_admin(uid, uname):
                 act = data.split(":", 2)[2]
+                _v46_instant_meta_write(act)
                 push_engine_cmd(act, cid)
                 pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚡ أُرسل الأمر ({act}) للمحرك — يصلك التقرير خلال ثوانٍ!"})
                 if act.startswith("SET_PACE_") or act.startswith("SET_CONS_"):
@@ -5194,3 +5195,42 @@ def _v45_handle_chtest_independent(data: str, cb_id: str, cid: int = 0, mid: int
     if cid and mid:
         t, kb = view_channel_settings(slot, notice)
         _edit_or_send(cid, mid, t, kb)
+
+# [APEX_FINAL_V46_INSTANT_SYNC]
+def _v46_instant_meta_write(act: str) -> None:
+    a = str(act or "").upper().strip()
+    key, val = None, None
+    if a.startswith("SET_PACE_"):
+        v = a.replace("SET_PACE_", "", 1)
+        if v in ("FAST", "BALANCED", "SNIPER"):
+            key, val = "pace_key", v
+    elif a.startswith("SET_CONS_"):
+        v = a.replace("SET_CONS_", "", 1)
+        if v in ("AUTO", "FLEX", "STRONG", "STRICT"):
+            key, val = "cons_key", v
+    if not key:
+        return
+    try:
+        dbp = _find_dna_db()
+        if dbp and dbp.exists():
+            with sqlite3.connect(str(dbp), timeout=6) as c:
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("INSERT OR REPLACE INTO brain_meta VALUES (?,?)", (key, json.dumps(val, ensure_ascii=False)))
+                c.commit()
+    except Exception as ex:
+        print("[V46_META_WRITE_ERR]", ex, flush=True)
+
+
+def set_channel_enabled(enabled: bool):
+    CHM.update_channel_cfg("public", enabled=bool(enabled))
+    _v45_sync_from_channel_slot("public")
+
+
+if callable(globals().get("_v40_raw_tg_send")) and not getattr(_v40_raw_tg_send, "_v46_t12", False):
+    _v46_orig_raw = _v40_raw_tg_send
+    def _v40_raw_tg_send(method: str, payload: dict):
+        w12 = globals().get("_v43_3_wrap_private_time")
+        if callable(w12):
+            payload = w12(method, payload)
+        return _v46_orig_raw(method, payload)
+    _v40_raw_tg_send._v46_t12 = True
