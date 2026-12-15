@@ -4903,25 +4903,33 @@ if callable(globals().get("_send_to_channel")) and not getattr(_send_to_channel,
     _send_to_channel._v42_wrapped = True
 
 
+def _v42_filter_channel_payload(method: str, payload):
+    if method == "sendMessage" and isinstance(payload, dict):
+        cid_s = str(payload.get("chat_id") or "").strip()
+        if cid_s.startswith("-100") or cid_s.startswith("@"):
+            try:
+                import apex_v42_channel_clean as _v42
+                if not _v42.is_in_channel_send():
+                    slot = _v42_slot_from_chat(cid_s)
+                    rep_id = payload.get("reply_to_message_id")
+                    ntxt, changed = _v42.transform_channel_text(str(payload.get("text") or ""), slot, reply_id=rep_id)
+                    if changed:
+                        if ntxt is None:
+                            return None, True
+                        new_pl = dict(payload)
+                        new_pl["text"] = ntxt
+                        return new_pl, False
+            except Exception:
+                pass
+    return payload, False
+
+
 if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v42_wrapped", False):
     _v42_orig_ptg = pro_tg_api
     def pro_tg_api(method, payload=None, *args, **kwargs):
-        if method == "sendMessage" and isinstance(payload, dict):
-            cid_s = str(payload.get("chat_id") or "").strip()
-            if cid_s.startswith("-100") or cid_s.startswith("@"):
-                try:
-                    import apex_v42_channel_clean as _v42
-                    if not _v42.is_in_channel_send():
-                        slot = _v42_slot_from_chat(cid_s)
-                        rep_id = payload.get("reply_to_message_id")
-                        ntxt, changed = _v42.transform_channel_text(str(payload.get("text") or ""), slot, reply_id=rep_id)
-                        if changed:
-                            if ntxt is None:
-                                return {"ok": True, "skipped": "v42_filtered_or_dedup"}
-                            payload = dict(payload)
-                            payload["text"] = ntxt
-                except Exception:
-                    pass
+        payload, skip = _v42_filter_channel_payload(method, payload)
+        if skip:
+            return {"ok": True, "skipped": "v42_filtered_or_dedup"}
         return _v42_orig_ptg(method, payload, *args, **kwargs)
     pro_tg_api._v42_wrapped = True
 
@@ -4930,6 +4938,18 @@ if callable(globals().get("install")) and not getattr(install, "_v42_wrapped", F
     _v42_orig_install = install
     def install(ns):
         res = _v42_orig_install(ns)
+
+        # Seal direct tg_call("sendMessage") path in tg_relay_bot.py
+        orig_tc = ns.get("tg_call")
+        if callable(orig_tc) and not getattr(orig_tc, "_v42_wrapped", False):
+            def _v42_tg_call(method, data=None, *args, **kwargs):
+                data, skip = _v42_filter_channel_payload(method, data)
+                if skip:
+                    return {"ok": True, "skipped": "v42_filtered_or_dedup"}
+                return orig_tc(method, data, *args, **kwargs)
+            _v42_tg_call._v42_wrapped = True
+            ns["tg_call"] = _v42_tg_call
+
         orig_de = ns.get("dispatch_event")
         if callable(orig_de) and not getattr(orig_de, "_v42_wrapped", False):
             def _v42_dispatch_event(ev):

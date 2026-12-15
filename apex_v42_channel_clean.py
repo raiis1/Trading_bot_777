@@ -163,6 +163,11 @@ def _is_protected_message(t: str) -> bool:
 
 _REENTRY_STAGES = {"REENTRY_ACTIVE", "REENTRY_HIT", "REENTRY", "REENTRY_TRIGGERED"}
 _BOOK_STAGES = {
+    "EARLY_SECURE",
+    "SECURE_BE",
+    "PROFIT_LOCK",
+    "BE_LOCK",
+    "SMART_SECURE",
     "QUICK_PROFIT",
     "BE_SECURE",
     "BE_MOVED",
@@ -215,11 +220,18 @@ def _classify_from_event(ev: dict):
         if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
-    if st == "TIME_EXIT":
+    if st in ("TIME_EXIT", "MANUAL_CLOSE", "FORCE_CLOSE", "EMERGENCY_CLOSE"):
         if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
-    return None
+    # Catch-all for any future/custom TRADE_UPDATE stage so numbers NEVER leak to channels
+    if any(k in st for k in ("SECURE", "BOOK", "TRAIL", "LOCK", "BE_")):
+        return ("BOOK", "احجز وامن 🔥🔥")
+    if any(k in st for k in ("SL", "LOSS")):
+        return ("SL", "⛔️ ستوب معوضة إن شاء الله")
+    if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
+        return ("SL", "⛔️ ستوب معوضة إن شاء الله")
+    return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
 
 
 def _classify_from_text(t: str):
