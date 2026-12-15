@@ -3130,6 +3130,18 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            # [V43_2_NATIVE_DECOUPLE]
+            if data.startswith("apexui:chtest:"):
+                if not is_admin(uid, uname):
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 للمطور والإدارة فقط.", "show_alert": True})
+                    return
+                _v43_handle_chtest_independent(data, cb_id)
+                return
+            if data.startswith("apexui:pubset:"):
+                _v43_mark_pubset(data)
+            elif data.startswith("apexui:") and ("public" in data or "vip" in data) and ("v42sl" not in data) and ("chtest" not in data):
+                _v43_mark_ch_edit(data)
+
             # [V42_NATIVE_SL_TOGGLE]
             if data.startswith("apexui:v42sl:tog:"):
                 if not is_admin(uid, uname):
@@ -4978,3 +4990,254 @@ if callable(globals().get("install")) and not getattr(install, "_v42_wrapped", F
         return res
     install._v42_wrapped = True
 
+# [APEX_FIX_V43_2_DECOUPLE]
+import json as _v43_json
+import os as _v43_os
+import pathlib as _v43_pl
+import sqlite3 as _v43_sql
+import threading as _v43_th
+import requests as _v43_req
+from requests.adapters import HTTPAdapter as _v43_HTTPAdapter
+
+_V43_TLS = _v43_th.local()
+_V43_SESS = None
+
+
+def _v43_mark_pubset(data):
+    _V43_TLS.pubset_data = str(data or "")
+
+
+def _v43_mark_ch_edit(data):
+    d = str(data or "").lower()
+    if "vip" in d:
+        _V43_TLS.ch_edit_slot = "vip"
+    elif "public" in d:
+        _V43_TLS.ch_edit_slot = "public"
+
+
+def _v43_get_token_and_proxy():
+    tok = str(
+        globals().get("BOT_TOKEN")
+        or globals().get("TG_TOKEN")
+        or globals().get("TOKEN")
+        or _v43_os.getenv("TELEGRAM_BOT_TOKEN")
+        or _v43_os.getenv("BOT_TOKEN")
+        or _v43_os.getenv("TG_TOKEN")
+        or ""
+    ).strip()
+    ut = str(_v43_os.getenv("USE_TOR") or "").strip().lower()
+    prx = str(_v43_os.getenv("TOR_PROXY") or "").strip()
+    env_p = _v43_pl.Path.home() / "Trading_bot_777" / ".env"
+    if env_p.exists():
+        for ln in env_p.read_text("utf-8", "ignore").splitlines():
+            ln = ln.strip()
+            if (not ln) or ln.startswith("#") or ("=" not in ln):
+                continue
+            k, v = ln.split("=", 1)
+            k = k.strip()
+            v = v.split("#", 1)[0].strip().strip('"').strip("'")
+            if (not tok) and k in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "TG_TOKEN"):
+                tok = v
+            elif (not ut) and k == "USE_TOR":
+                ut = v.lower()
+            elif (not prx) and k == "TOR_PROXY":
+                prx = v
+    if not prx:
+        prx = "socks5h://127.0.0.1:9050"
+    use_tor = (ut in ("1", "true", "yes", "on")) or (ut == "")
+    return tok, (prx if use_tor else "")
+
+
+def _v43_direct_tg_send(payload):
+    global _V43_SESS
+    tok, prx = _v43_get_token_and_proxy()
+    if not tok:
+        return {"ok": False, "description": "missing bot token"}
+    if _V43_SESS is None:
+        s = _v43_req.Session()
+        ad = _v43_HTTPAdapter(pool_connections=2, pool_maxsize=4)
+        s.mount("https://", ad)
+        s.mount("http://", ad)
+        if prx:
+            s.proxies = {"http": prx, "https": prx}
+        _V43_SESS = s
+    try:
+        url = "https://api.telegram.org/bot" + tok + "/sendMessage"
+        r = _V43_SESS.post(url, json=payload, timeout=18)
+        return r.json()
+    except Exception as ex:
+        return {"ok": False, "description": str(ex)}
+
+
+def _v43_handle_chtest_independent(data, cb_id):
+    parts = str(data or "").split(":")
+    slot = parts[2] if len(parts) >= 3 and parts[2] in ("public", "vip") else "public"
+    cfg = CHM.get_channel_cfg(slot) or {}
+    tcid = str(cfg.get("chat_id") or "").strip()
+    if not tcid:
+        pro_tg_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "⚠️ اربط القناة أولاً!", "show_alert": True},
+        )
+        return
+    px = 3700.0
+    try:
+        lt = _v43_pl.Path.home() / "Trading_bot_777" / "data" / "live_telemetry.json"
+        if lt.exists():
+            v = float(_v43_json.loads(lt.read_text("utf-8", "ignore")).get("price") or 0.0)
+            if v > 1000.0:
+                px = round(v, 2)
+    except Exception:
+        pass
+    ev = {
+        "type": "SIGNAL_OPEN",
+        "trade_uid": "TEST",
+        "side": "BUY",
+        "symbol": "XAU/USD",
+        "entry": px,
+        "reentry": round(px - 3.2, 2),
+        "tp1": round(px + 5.8, 2),
+        "tp2": round(px + 11.5, 2),
+        "tp3": round(px + 17.5, 2),
+        "sl": round(px - 6.5, 2),
+        "confidence": 85.0,
+        "agree_pct": 85.0,
+        "is_test": True,
+    }
+    try:
+        fus = globals().get("FUS") or __import__("apex_fusion_engine")
+        txt = CHM.format_signal_for_channel(ev, cfg, fus)
+    except Exception as ex:
+        pro_tg_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": ("⚠️ خطأ تنسيق: " + str(ex))[:180], "show_alert": True},
+        )
+        return
+    pl = {
+        "chat_id": tcid,
+        "text": txt,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+        "protect_content": bool(cfg.get("protect_content")),
+        "disable_notification": bool(cfg.get("silent_mode")),
+    }
+    res = _v43_direct_tg_send(pl)
+    lbl = "VIP الخاصة" if slot == "vip" else "العامة"
+    if isinstance(res, dict) and res.get("ok"):
+        pro_tg_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": "✅ تم إرسال الفحص إلى قناة " + lbl + " فقط (مستقل عن النشر)"},
+        )
+    else:
+        desc = str((res or {}).get("description") or "فشل الإرسال")
+        pro_tg_api(
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": ("⚠️ فشل الفحص: " + desc)[:180], "show_alert": True},
+        )
+
+
+def _v43_sync_pub_to_channels(pdata):
+    pd = str(pdata or "").lower()
+    dbp = str(_v43_pl.Path.home() / "Trading_bot_777" / "data" / "apex_pro_stats.db")
+    with _v43_sql.connect(dbp, timeout=6) as c:
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
+        ps = dict(c.execute("SELECT k, v FROM pro_settings").fetchall())
+        stop_cmds = (
+            "apexui:pubset:off",
+            "apexui:pubset:stop",
+            "apexui:pubset:none",
+            "apexui:pubset:both_off",
+            "apexui:pubset:all_off",
+            "apexui:pubset:pause",
+            "apexui:pubset:pause_all",
+            "apexui:pubset:kill",
+            "apexui:pubset:master_off",
+        )
+        is_stop = (
+            (pd in stop_cmds)
+            or (pd.endswith(":0") and ("public" not in pd) and ("vip" not in pd))
+            or (
+                str(ps.get("pub_master", "1")) == "0"
+                and ("tog" not in pd)
+                and ("public" not in pd)
+                and ("vip" not in pd)
+                and ("only" not in pd)
+                and ("on" not in pd)
+                and (":1" not in pd)
+            )
+        )
+        if is_stop:
+            p_on, v_on, m_on = False, False, False
+        else:
+            p_on = str(ps.get("pub_public", "0")) == "1"
+            v_on = str(ps.get("pub_vip", "0")) == "1"
+            m_on = p_on or v_on
+        pairs = (
+            ("pub_public", "1" if p_on else "0"),
+            ("pub_vip", "1" if v_on else "0"),
+            ("pub_master", "1" if m_on else "0"),
+            ("channel_enabled", "1" if m_on else "0"),
+        )
+        for k, v in pairs:
+            c.execute("INSERT OR REPLACE INTO pro_settings (k, v) VALUES (?, ?)", (k, v))
+        c.execute("UPDATE channels_cfg SET enabled=? WHERE slot=?", (1 if p_on else 0, "public"))
+        c.execute("UPDATE channels_cfg SET enabled=? WHERE slot=?", (1 if v_on else 0, "vip"))
+        c.commit()
+
+
+def _v43_sync_channel_to_pub(slot):
+    sl = "vip" if str(slot or "").lower() == "vip" else "public"
+    dbp = str(_v43_pl.Path.home() / "Trading_bot_777" / "data" / "apex_pro_stats.db")
+    with _v43_sql.connect(dbp, timeout=6) as c:
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
+        row = c.execute("SELECT enabled FROM channels_cfg WHERE slot=?", (sl,)).fetchone()
+        en = bool(row and int(row[0] or 0) == 1)
+        ps = dict(c.execute("SELECT k, v FROM pro_settings").fetchall())
+        p_on = en if sl == "public" else (str(ps.get("pub_public", "0")) == "1")
+        v_on = en if sl == "vip" else (str(ps.get("pub_vip", "0")) == "1")
+        m_on = p_on or v_on
+        pairs = (
+            ("pub_public", "1" if p_on else "0"),
+            ("pub_vip", "1" if v_on else "0"),
+            ("pub_master", "1" if m_on else "0"),
+            ("channel_enabled", "1" if m_on else "0"),
+        )
+        for k, v in pairs:
+            c.execute("INSERT OR REPLACE INTO pro_settings (k, v) VALUES (?, ?)", (k, v))
+        c.commit()
+
+
+def _v43_flush_pending_sync():
+    pd = getattr(_V43_TLS, "pubset_data", None)
+    if pd:
+        _V43_TLS.pubset_data = None
+        try:
+            _v43_sync_pub_to_channels(pd)
+        except Exception as ex:
+            print("[V43_2_SYNC_PUB_ERR]", ex, flush=True)
+    sl = getattr(_V43_TLS, "ch_edit_slot", None)
+    if sl in ("public", "vip"):
+        _V43_TLS.ch_edit_slot = None
+        try:
+            _v43_sync_channel_to_pub(sl)
+        except Exception as ex:
+            print("[V43_2_SYNC_CH_ERR]", ex, flush=True)
+
+
+def _v43_make_sync_wrap(orig_fn):
+    def _wrapped(*args, **kwargs):
+        _v43_flush_pending_sync()
+        return orig_fn(*args, **kwargs)
+    _wrapped._v43_2_wrapped = True
+    return _wrapped
+
+
+for _v43_fn_name in list(globals().keys()):
+    _v43_fn = globals().get(_v43_fn_name)
+    if callable(_v43_fn) and (not getattr(_v43_fn, "_v43_2_wrapped", False)):
+        if _v43_fn_name in ("view_publish_control", "_edit_or_send", "_v37_inject_kb") or (
+            _v43_fn_name.startswith("view_") and ("ch" in _v43_fn_name or "pub" in _v43_fn_name)
+        ):
+            globals()[_v43_fn_name] = _v43_make_sync_wrap(_v43_fn)
