@@ -241,7 +241,7 @@ def record_provider_stat(provider: str, ok: bool, latency_ms: float = 0.0, price
 
 
 def validate_candles(m1: dict, m5: dict, check_live_ts: bool = True):
-    """Validate OHLC sanity, freshness, and reject synthetic/frozen bars."""
+    """Validate OHLC sanity and freshness without false positives on quiet 1m bars."""
     if not isinstance(m1, dict) or not isinstance(m5, dict):
         return False, "NO_CANDLES", "بيانات الشموع غير متوفرة حالياً", {}
 
@@ -263,16 +263,18 @@ def validate_candles(m1: dict, m5: dict, check_live_ts: bool = True):
         if h1[i] < l1[i] or c1[i] > h1[i] + 0.05 or c1[i] < l1[i] - 0.05:
             return False, "BROKEN_OHLC", "تناقض في قيم الشموع (High أقل من Low)", {}
 
-    # Synthetic / Frozen bar detection on last 8 m1 candles
-    zero_range = sum(1 for i in range(-8, 0) if abs(h1[i] - l1[i]) < 1e-6)
-    flat_closes = sum(1 for i in range(-7, 0) if abs(c1[i] - c1[i - 1]) < 1e-6)
-    if zero_range >= 6 or flat_closes >= 6:
-        return False, "SYNTHETIC_BARS", "🚫 تم رفض شموع مجمدة أو اصطناعية — انتظار بيانات حقيقية", {"zero_range": zero_range}
-
-    # Check bar timestamp freshness if present
     now = time.time()
     candle_age_sec = 0.0
+    spot_fresh = False
     if check_live_ts:
+        td = _read_json(LIVE_TELEMETRY_FILE, {})
+        sp_ts = float(td.get("ts") or 0.0)
+        if sp_ts > 0:
+            sp_age = max(0.0, now - sp_ts)
+            if sp_age > 300.0:
+                return False, "STALE_SPOT", f"🚫 انقطاع السعر الحي منذ {int(sp_age)} ثانية", {"spot_age": sp_age}
+            spot_fresh = (sp_age <= 120.0)
+
         for key in ("time", "ts", "timestamp", "t"):
             ts_arr = m1.get(key)
             if ts_arr is not None and len(ts_arr) > 0:
@@ -282,20 +284,28 @@ def validate_candles(m1: dict, m5: dict, check_live_ts: bool = True):
                         last_t /= 1000.0
                     if last_t > 1600000000.0:
                         candle_age_sec = max(0.0, now - last_t)
-                        if candle_age_sec > 900.0:
+                        if candle_age_sec > 1200.0 and not spot_fresh:
                             return False, "STALE_CANDLES", f"🚫 شموع قديمة ({int(candle_age_sec/60)} د) — إيقاف التداول لحين التحديث", {"age_sec": candle_age_sec}
                 except Exception:
                     pass
                 break
 
-        td = _read_json(LIVE_TELEMETRY_FILE, {})
-        sp_ts = float(td.get("ts") or 0.0)
-        if sp_ts > 0 and (now - sp_ts) > 240.0:
-            return False, "STALE_SPOT", f"🚫 انقطاع السعر الحي منذ {int(now - sp_ts)} ثانية", {"spot_age": now - sp_ts}
+    zero_range_12 = sum(1 for i in range(-12, 0) if abs(h1[i] - l1[i]) < 1e-6)
+    flat_closes_11 = sum(1 for i in range(-11, 0) if abs(c1[i] - c1[i - 1]) < 1e-6)
+    span_12 = max(h1[-12:]) - min(l1[-12:])
+    if zero_range_12 >= 12 and flat_closes_11 >= 11 and span_12 < 0.05 and (not spot_fresh):
+        return False, "SYNTHETIC_BARS", "🚫 تم رفض شموع مجمدة بالكامل — انتظار بيانات حقيقية", {"zero_range": zero_range_12}
 
     last_px = round(c1[-1], 2)
     avg_rng = sum(h1[i] - l1[i] for i in range(-10, 0)) / 10.0
     return True, "OK", "بيانات سليمة ومحدثة", {"last_px": last_px, "avg_rng": round(avg_rng, 3), "age_sec": round(candle_age_sec, 1)}
+
+
+def record_live_trade_open() -> None:
+    now = time.time()
+    with _LOCK:
+        _RUNTIME["recent_open_ts"] = [t for t in _RUNTIME["recent_open_ts"] if (now - t) < 3600.0]
+        _RUNTIME["recent_open_ts"].append(now)
 
 
 def is_data_clean() -> bool:
@@ -390,6 +400,7 @@ def analyze_cluster_consensus(reports: dict, side: str, agree_pct: float):
         adj -= 5.5
         notes.append(f"⚔️ تضارب عالٍ بين الخبراء ({int(conflict_idx*100)}% | -5.5%)")
 
+    adj = max(-3.5, min(2.5, adj))
     new_pct = round(max(0.0, min(99.5, agree_pct + adj)), 1)
     return new_pct, round(conflict_idx, 3), notes
 
@@ -960,10 +971,10 @@ def attach_council(cls) -> None:
 
                     # Over-trading hourly cap (max 6 live entries/hour)
                     _RUNTIME["recent_open_ts"] = [t for t in _RUNTIME["recent_open_ts"] if (now - t) < 3600.0]
-                    if is_live_call and len(_RUNTIME["recent_open_ts"]) >= 6:
+                    if is_live_call and len(_RUNTIME["recent_open_ts"]) >= 12:
                         ag3 = round(min(ag3, 50.0), 1)
-                        cnotes.append("🛑 حد الأمان الساعي (6 صفقات/ساعة)")
-                        log_rejection("OVERTRADE_CAP", "تجاوز الحد الساعي الآمن (6 صفقات/ساعة)", side, _RUNTIME["last_price"], ag3, _RUNTIME["last_spread"])
+                        cnotes.append("🛑 حد الأمان الساعي (12 صفقة/ساعة)")
+                        log_rejection("OVERTRADE_CAP", "تجاوز الحد الساعي الآمن (12 صفقة/ساعة)", side, _RUNTIME["last_price"], ag3, _RUNTIME["last_spread"])
 
                     res["agree_pct"] = ag3
                     res["omega_conflict"] = conflict_idx
@@ -1034,8 +1045,8 @@ def attach_brain(cls) -> None:
                         reason = "فلتر ذاكرة الأخطاء أو نضج الجينات رفض الفرصة"
                         code = "BRAIN_FILTER"
                     log_rejection(code, reason, c_side, px, c_pct, _RUNTIME["last_spread"])
-                elif plan is not None and kwargs.get("quality_gate", True):
-                    _RUNTIME["recent_open_ts"].append(time.time())
+                elif False:
+                    pass
             except Exception:
                 pass
             return plan, shadows
@@ -1370,3 +1381,5 @@ def inject_omega_home_button(payload: dict) -> dict:
     new_rm["inline_keyboard"] = new_kb
     new_pl["reply_markup"] = new_rm
     return new_pl
+
+# [APEX_FIX_V40_UNBLOCK_SIGNALS]

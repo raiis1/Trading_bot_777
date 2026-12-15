@@ -164,7 +164,7 @@ def m15_structure_check(m5: dict, side: str, h1_bias: str = "NEUTRAL"):
             return 2.0, m15_bias, "📐 توافق ثلاثي (M5+M15+H1) (+2%)"
         if m15_bias in ("BUY", "SELL") and m15_bias != side:
             ar_b = "صاعد" if m15_bias == "BUY" else "هابط"
-            return -4.0, m15_bias, f"⚠️ فريم 15د (M15) معاكس ({ar_b} | -4%)"
+            return -2.5, m15_bias, f"⚠️ فريم 15د (M15) معاكس ({ar_b} | -2.5%)"
         return 0.0, m15_bias, ""
     except Exception:
         return 0.0, "NEUTRAL", ""
@@ -298,6 +298,12 @@ def attach_main_v40(relay_cls) -> None:
         _ACTIVE_RELAY = self
         res = orig_emit(self, ev, *args, **kwargs)
         try:
+            if isinstance(ev, dict) and str(ev.get("type") or "").upper() == "SIGNAL_OPEN" and not ev.get("is_training"):
+                try:
+                    import apex_omega_core as _om40
+                    _om40.record_live_trade_open()
+                except Exception:
+                    pass
             if isinstance(ev, dict) and str(ev.get("type") or "").upper() == "TRADE_UPDATE":
                 if not ev.get("is_training"):
                     st = str(ev.get("stage") or "").upper()
@@ -460,3 +466,5 @@ def render_v40_alerts_center(notice: str = ""):
         "💡 <i>الصفقات العادية تبقى للقنوات فقط، وهذه اللوحة تتحكم بالتنبيهات المهمة التي تصلك بالخاص.</i>"
     )
     return txt, {"inline_keyboard": rows}
+
+# [APEX_FIX_V40_UNBLOCK_SIGNALS]
