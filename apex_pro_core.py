@@ -3130,6 +3130,41 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            # [V40_NATIVE_ALERTS_UI]
+            if data == "apexui:v40alerts" or data.startswith("apexui:v40alerts:") or data.startswith("apexui:v40addadm:"):
+                if not is_admin(uid, uname):
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 هذه الصلاحية للمطور فقط.", "show_alert": True})
+                    return
+                try:
+                    import apex_v40_alerts as _v40u
+                    if data.startswith("apexui:v40addadm:"):
+                        if not _v39_is_owner(uid, uname):
+                            pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 للمطور فقط.", "show_alert": True}); return
+                        tid40 = int(data.split(":")[-1])
+                        msg40 = _v39_add_admin(tid40)
+                        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ تم رفعه أدمن بنجاح"})
+                        t, kb = view_admins_v39(msg40)
+                        _edit_or_send(cid, mid, t, kb); return
+                    notice40 = ""
+                    if data.startswith("apexui:v40alerts:tog:"):
+                        k40 = data.split(":")[-1]
+                        st40 = _v40u.toggle_alert(k40)
+                        notice40 = "تم تفعيل التنبيه 🟢" if st40 else "تم إيقاف التنبيه ⏸️"
+                    elif data == "apexui:v40alerts:all_on":
+                        _v40u.set_all_alerts(True); notice40 = 'تم تفعيل جميع تنبيهات الخاص المهمة 🟢'
+                    elif data == "apexui:v40alerts:all_off":
+                        _v40u.set_all_alerts(False); notice40 = 'تم إيقاف تنبيهات الخاص مؤقتاً ⏸️'
+                    elif data == "apexui:v40alerts:pulse_now":
+                        _v40_raw_tg_send('sendMessage', {'chat_id': cid, 'text': _v40u.build_4h_pulse_text(), 'parse_mode': 'HTML'})
+                        notice40 = 'تم إرسال الملخص الحي الآن ✅'
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": notice40[:180]} if notice40 else {"callback_query_id": cb_id})
+                    t, kb = _v40u.render_v40_alerts_center(notice40)
+                    _edit_or_send(cid, mid, t, kb)
+                except Exception as _e40:
+                    print(f"[V40_ALERTS_UI_ERR] {_e40}", flush=True)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ خطأ: {_e40}"[:180], "show_alert": True})
+                return
+
             # [V39_NATIVE_ADMINS]
             if data == "apexui:admins_v39" or data.startswith("apexui:admins_v39:"):
                 try:
@@ -4482,4 +4517,247 @@ if callable(globals().get("install")) and not getattr(install, "_v39_wrapped", F
 
         return res
     install._v39_wrapped = True
+
+
+
+# [APEX_UPGRADE_V40_DM_ALERTS]
+_V40_STRANGER_REPLY_CD = {}
+_V40_STRANGER_NOTIFY_CD = {}
+_V40_PULSE_STARTED = False
+
+
+def _v40_raw_tg_send(method: str, payload: dict):
+    """Send directly via original unwrapped pro_tg_api so lock notices & owner alerts are NEVER filtered."""
+    fn = globals().get("_v39_orig_ptg") or globals().get("pro_tg_api")
+    if callable(fn):
+        return fn(method, payload)
+    return {"ok": False, "error": "no_tg_api"}
+
+
+def _v40_stranger_reply(chat_id: int, frm: dict = None, user_text: str = "") -> None:
+    try:
+        cid = int(chat_id)
+    except Exception:
+        return
+    if cid <= 0:
+        return
+    now = time.time()
+    last_r = _V40_STRANGER_REPLY_CD.get(cid, 0.0)
+    if (now - last_r) < 3.5:
+        return
+    _V40_STRANGER_REPLY_CD[cid] = now
+    if len(_V40_STRANGER_REPLY_CD) > 300:
+        _V40_STRANGER_REPLY_CD.clear()
+
+    dev_h = _v39_dev_handle()
+    dev_u = dev_h.lstrip("@")
+    txt = (
+        "🔒 <b>عذراً، هذا البوت مخصص فقط للمطور.</b>\n\n"
+        f"👨‍💻 <b>معرّف المطور:</b> {html.escape(dev_h)}"
+    )
+    kb = {"inline_keyboard": [[{"text": f"👨‍💻 التواصل مع المطور {dev_h}", "url": f"https://t.me/{dev_u}"}]]}
+    try:
+        res = _v40_raw_tg_send("sendMessage", {"chat_id": cid, "text": txt, "parse_mode": "HTML", "reply_markup": kb})
+        print(f"[V40_STRANGER_REPLY] cid={cid} ok={res.get('ok')} desc={res.get('description', '')}", flush=True)
+    except Exception as _ex:
+        print(f"[V40_STRANGER_ERR] cid={cid} err={_ex}", flush=True)
+
+    # Notify owner once per hour per stranger with 1-tap Promote Admin button
+    try:
+        import apex_v40_alerts as _v40a
+        if _v40a.is_alert_enabled("stranger_alert"):
+            last_n = _V40_STRANGER_NOTIFY_CD.get(cid, 0.0)
+            if (now - last_n) >= 3600.0:
+                _V40_STRANGER_NOTIFY_CD[cid] = now
+                fn_s = html.escape(str((frm or {}).get("first_name") or "مستخدم"))
+                un_s = str((frm or {}).get("username") or "").strip()
+                un_lbl = f"@{html.escape(un_s)}" if un_s else "بدون معرف"
+                ut_lbl = html.escape(str(user_text or "/start")[:80])
+                ntxt = (
+                    "🚨 <b>محاولة دخول شخص غريب للبوت:</b>\n"
+                    f"<blockquote>• الاسم: <b>{fn_s}</b> ({un_lbl})\n"
+                    f"• الآيدي: <code>{cid}</code>\n"
+                    f"• الرسالة: <code>{ut_lbl}</code>\n"
+                    "• الإجراء: تم الرد عليه تلقائياً بأن البوت مخصص للمطور فقط 🔒</blockquote>"
+                )
+                nkb = {"inline_keyboard": [[{"text": f"➕ رفعه أدمن ({cid})", "callback_data": f"apexui:v40addadm:{cid}"}]]}
+                for oid in _v39_owner_ids():
+                    _v40_raw_tg_send("sendMessage", {"chat_id": int(oid), "text": ntxt, "parse_mode": "HTML", "reply_markup": nkb})
+    except Exception:
+        pass
+
+
+def _v40_intercept_update(u: dict) -> bool:
+    """Intercept ANY incoming private Telegram update before legacy handlers run."""
+    if not isinstance(u, dict):
+        return False
+    try:
+        # 1) Private message / edited_message
+        msg = u.get("message") or u.get("edited_message")
+        if isinstance(msg, dict):
+            chat = msg.get("chat") or {}
+            if str(chat.get("type") or "") == "private":
+                frm = msg.get("from") or {}
+                uid = int(frm.get("id") or 0)
+                uname = str(frm.get("username") or "")
+                cid = int(chat.get("id") or uid)
+                utxt = str(msg.get("text") or "")
+                if not _v39_is_authorized(uid, uname):
+                    _v40_stranger_reply(cid, frm=frm, user_text=utxt)
+                    return True
+                if _v39_handle_owner_dm_command(msg):
+                    return True
+                return False
+
+        # 2) Private callback query
+        cb = u.get("callback_query")
+        if isinstance(cb, dict):
+            frm = cb.get("from") or {}
+            uid = int(frm.get("id") or 0)
+            uname = str(frm.get("username") or "")
+            cmsg = cb.get("message") or {}
+            chat = cmsg.get("chat") or {}
+            if str(chat.get("type") or "private") == "private" and not _v39_is_authorized(uid, uname):
+                dev_h = _v39_dev_handle()
+                try:
+                    _v40_raw_tg_send("answerCallbackQuery", {
+                        "callback_query_id": cb.get("id", ""),
+                        "text": f"🔒 هذا البوت مخصص فقط للمطور ({dev_h}).",
+                        "show_alert": True,
+                    })
+                except Exception:
+                    pass
+                cid = int(chat.get("id") or uid)
+                if cid > 0:
+                    _v40_stranger_reply(cid, frm=frm, user_text=str(cb.get("data") or "button"))
+                return True
+    except Exception as _ex:
+        print(f"[V40_INTERCEPT_ERR] {_ex}", flush=True)
+    return False
+
+
+# Upgrade Layer-2 DM blocker so ANY blocked reply to a stranger ALWAYS sends the lock message instead of silence
+def _v39_should_block_dm_noise(method: str, payload: dict) -> bool:
+    if method != "sendMessage" or not isinstance(payload, dict):
+        return False
+    cid_s = str(payload.get("chat_id") or "").strip()
+    if not cid_s or cid_s.startswith("@") or cid_s.startswith("-100"):
+        return False
+    try:
+        cid_i = int(cid_s)
+    except Exception:
+        return False
+    txt = str(payload.get("text") or "")
+    if any(k in txt for k in ("ينتهي اشتراك", "تجديد الاشتراك", "انتهى اشتراك", "اشتراكك في VIP")):
+        return True
+    if not _v39_is_authorized(cid_i, ""):
+        if "مخصص فقط للمطور" not in txt:
+            _v40_stranger_reply(cid_i)
+            return True
+    return False
+
+
+def _v40_inject_alerts_btn(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        return payload
+    rm = payload.get("reply_markup")
+    if not isinstance(rm, dict):
+        return payload
+    kb = rm.get("inline_keyboard")
+    if not isinstance(kb, list) or not kb:
+        return payload
+    cid_s = str(payload.get("chat_id") or "").strip()
+    if cid_s.startswith("@") or cid_s.startswith("-100"):
+        return payload
+    cbs = {b.get("callback_data", "") for row in kb if isinstance(row, list) for b in row if isinstance(b, dict)}
+    if "apexui:v40alerts" in cbs:
+        return payload
+    if ("apexui:omega:rejects" in cbs) or ("apexui:admins_v39:add" in cbs):
+        new_kb = list(kb)
+        new_kb.insert(max(len(new_kb) - 1, 0), [{"text": "🔔 تنبيهات الخاص المهمة", "callback_data": "apexui:v40alerts"}])
+        new_pl = dict(payload)
+        new_rm = dict(rm)
+        new_rm["inline_keyboard"] = new_kb
+        new_pl["reply_markup"] = new_rm
+        return new_pl
+    return payload
+
+
+if callable(globals().get("_v37_inject_kb")) and not getattr(_v37_inject_kb, "_v40_wrapped", False):
+    _v40_orig_inj = _v37_inject_kb
+    def _v37_inject_kb(payload):
+        return _v40_inject_alerts_btn(_v40_orig_inj(payload))
+    _v37_inject_kb._v40_wrapped = True
+
+
+def _v40_handle_omega_alert_event(ev: dict) -> None:
+    try:
+        import apex_v40_alerts as _v40a
+        cat = str(ev.get("category") or "risk_guard")
+        if not _v40a.is_alert_enabled(cat):
+            return
+        txt = str(ev.get("text") or "").strip()
+        if not txt:
+            return
+        for oid in _v39_owner_ids():
+            _v40_raw_tg_send("sendMessage", {"chat_id": int(oid), "text": txt, "parse_mode": "HTML"})
+    except Exception as _ex:
+        print(f"[V40_ALERT_SEND_ERR] {_ex}", flush=True)
+
+
+def _v40_pulse_loop() -> None:
+    while True:
+        time.sleep(300)
+        try:
+            import apex_v40_alerts as _v40a
+            if not _v40a.is_alert_enabled("pulse_4h"):
+                continue
+            now_ts = time.time()
+            last_p = float(get_setting("v40_last_pulse_ts", "0") or 0.0)
+            if (now_ts - last_p) >= 14400.0:
+                txt = _v40a.build_4h_pulse_text()
+                for oid in _v39_owner_ids():
+                    _v40_raw_tg_send("sendMessage", {"chat_id": int(oid), "text": txt, "parse_mode": "HTML"})
+                set_setting("v40_last_pulse_ts", str(int(now_ts)))
+        except Exception:
+            pass
+
+
+if callable(globals().get("install")) and not getattr(install, "_v40_wrapped", False):
+    _v40_orig_install = install
+    def install(ns):
+        global _V40_PULSE_STARTED
+        res = _v40_orig_install(ns)
+        # Export direct incoming-update guard into tg_relay_bot.py globals
+        ns["_v40_intercept_update"] = _v40_intercept_update
+
+        # Also wrap any tg_relay_bot.py polling/update function names dynamically
+        for fname in ("handle_update", "process_update", "dispatch_update"):
+            ofn = ns.get(fname)
+            if callable(ofn) and not getattr(ofn, "_v40_wrapped", False):
+                def _make_upd_wrap(fn):
+                    def _wrapped(u, *args, **kwargs):
+                        if _v40_intercept_update(u):
+                            return None
+                        return fn(u, *args, **kwargs)
+                    _wrapped._v40_wrapped = True
+                    return _wrapped
+                ns[fname] = _make_upd_wrap(ofn)
+
+        # Route OMEGA_ALERT directly to Owner DM (never paused, never hits channels)
+        orig_de = ns.get("dispatch_event")
+        if callable(orig_de) and not getattr(orig_de, "_v40_wrapped", False):
+            def _v40_dispatch_event(ev):
+                if isinstance(ev, dict) and str(ev.get("type") or "").upper() == "OMEGA_ALERT":
+                    _v40_handle_omega_alert_event(ev)
+                    return {"ok": True, "v40_owner_alert": True}
+                return orig_de(ev)
+            _v40_dispatch_event._v40_wrapped = True
+            ns["dispatch_event"] = _v40_dispatch_event
+
+        if not _V40_PULSE_STARTED:
+            _V40_PULSE_STARTED = True
+            threading.Thread(target=_v40_pulse_loop, daemon=True).start()
+        return res
+    install._v40_wrapped = True
 

@@ -834,3 +834,10 @@ if __name__ == "__main__":
 # [APEX_UPGRADE_V36_ELITE]
 
 # [APEX_UPGRADE_V39_OWNER_DM]
+
+# [APEX_UPGRADE_V40_DM_ALERTS]
+try:
+    import apex_v40_alerts as _v40_mod
+    _v40_mod.attach_main_v40(RelayBridge)
+except Exception as _v40_err:
+    print(f"[V40_HOOK_WARN:main.py] {_v40_err}", flush=True)

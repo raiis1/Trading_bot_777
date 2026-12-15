@@ -442,3 +442,10 @@ try:
     _omega38_mod.attach_brain(ApexDNABrain)
 except Exception as _omega38_err:
     print(f"[OMEGA_HOOK_WARN:apex_brain.py] {_omega38_err}", flush=True)
+
+# [APEX_UPGRADE_V40_DM_ALERTS]
+try:
+    import apex_v40_alerts as _v40_mod
+    _v40_mod.attach_brain_v40(ApexDNABrain)
+except Exception as _v40_err:
+    print(f"[V40_HOOK_WARN:apex_brain.py] {_v40_err}", flush=True)

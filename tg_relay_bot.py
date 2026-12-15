@@ -859,6 +859,9 @@ def poll_loop() -> None:
             if r.get("ok"):
                 for u in r.get("result", []):
                     off = max(off, int(u["update_id"]) + 1)
+                    # [V40_POLL_GUARD]
+                    if callable(globals().get('_v40_intercept_update')) and _v40_intercept_update(u):
+                        continue
                     if "callback_query" in u: handle_callback(u["callback_query"])
                     elif "message" in u: handle_message(u["message"])
             else:
