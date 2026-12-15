@@ -3130,6 +3130,20 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            # [V39_NATIVE_ADMINS]
+            if data == "apexui:admins_v39" or data.startswith("apexui:admins_v39:"):
+                try:
+                    t, kb, toast = _v39_handle_admin_callback(data, uid, uname)
+                    if t is None:
+                        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": toast[:180], "show_alert": True})
+                    else:
+                        pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": toast[:180]} if toast else {"callback_query_id": cb_id})
+                        _edit_or_send(cid, mid, t, kb)
+                except Exception as _e39:
+                    print(f"[V39_ADMINS_ERR] {_e39}", flush=True)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ خطأ: {_e39}"[:180], "show_alert": True})
+                return
+
             # [V38_NATIVE_OMEGA]
             if data == "apexui:omega" or data.startswith("apexui:omega:"):
                 if not is_admin(uid, uname):
@@ -3820,3 +3834,652 @@ try:
         install._v38_wrapped = True
 except Exception as _e38_pc:
     print(f"[OMEGA_PROCORE_WARN] {_e38_pc}", flush=True)
+
+
+# [APEX_UPGRADE_V39_OWNER_DM]
+_V39_LOCK = threading.RLock()
+_V39_WAIT_ADMIN = {}
+_V39_SEEN_UPDATES = set()
+_V39_SEEN_MSGS = set()
+_V39_MIN_OFFSET = 0
+_V39_NS_REF = {}
+_V39_BG_TZ = datetime.timezone(datetime.timedelta(hours=3))
+
+_V39_HIDE_CBS = {
+    "apexui:vips",
+    "apexui:vip",
+    "apexui:vip_list",
+    "apexui:users",
+    "apexui:tog_fsub",
+    "apexui:tog_priv_sig",
+    "apexui:broadcast",
+    "apexui:ask:broadcast",
+    "apexui:ask:add_vip",
+    "apexui:ask:addvip",
+    "apexui:ask:set_fsub",
+}
+_V39_HIDE_PREFIXES = (
+    "apexui:setvip:",
+    "apexui:delvip:",
+    "apexui:vip_",
+    "apexui:fsub",
+)
+
+
+def _v39_omega_db_path():
+    p = BOT_DIR / "data" / "apex_omega.db"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _v39_init_admins_db():
+    try:
+        with sqlite3.connect(str(_v39_omega_db_path()), timeout=6) as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS v39_admins ("
+                "user_id INTEGER PRIMARY KEY, label TEXT DEFAULT '', added_bg TEXT DEFAULT '')"
+            )
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS v39_removed_admins ("
+                "user_id INTEGER PRIMARY KEY, removed_bg TEXT DEFAULT '')"
+            )
+            c.commit()
+    except Exception:
+        pass
+
+
+_v39_init_admins_db()
+
+
+def _v39_dev_handle() -> str:
+    h = str(globals().get("DEV_HANDLE") or "@QQCQQC").strip()
+    return h if h.startswith("@") else ("@" + h)
+
+
+def _v39_owner_ids() -> set:
+    out = set()
+    try:
+        fn = globals().get("get_owner_ids")
+        if callable(fn):
+            for x in fn():
+                out.add(int(x))
+    except Exception:
+        pass
+    try:
+        oid = _V39_NS_REF.get("OWNER_ID") or os.getenv("OWNER_ID") or "5773122107"
+        out.add(int(str(oid).strip()))
+    except Exception:
+        out.add(5773122107)
+    return out
+
+
+def _v39_is_owner(uid: int, uname: str = "") -> bool:
+    try:
+        if int(uid) in _v39_owner_ids():
+            return True
+    except Exception:
+        pass
+    dev_u = _v39_dev_handle().lstrip("@").lower()
+    if uname and str(uname).lstrip("@").lower() == dev_u:
+        return True
+    return False
+
+
+def _v39_list_admins() -> list:
+    items = {}
+    removed = set()
+    try:
+        with sqlite3.connect(str(_v39_omega_db_path()), timeout=5) as c:
+            for r in c.execute("SELECT user_id FROM v39_removed_admins").fetchall():
+                removed.add(int(r[0]))
+            for uid_r, lbl, added in c.execute(
+                "SELECT user_id, label, added_bg FROM v39_admins ORDER BY added_bg DESC"
+            ).fetchall():
+                items[int(uid_r)] = {"user_id": int(uid_r), "label": str(lbl or ""), "added_bg": str(added or "")}
+    except Exception:
+        pass
+    # Also include any existing bot_admins not removed
+    try:
+        with _db() as c:
+            cols = [r[1] for r in c.execute("PRAGMA table_info(bot_admins)").fetchall()]
+            id_col = next((k for k in ("user_id", "uid", "id") if k in cols), None)
+            if id_col:
+                for row in c.execute(f"SELECT {id_col} FROM bot_admins").fetchall():
+                    aid = int(row[0])
+                    if aid not in removed and aid not in _v39_owner_ids() and aid not in items:
+                        items[aid] = {"user_id": aid, "label": "", "added_bg": ""}
+    except Exception:
+        pass
+    # Also include ACL admins if present
+    try:
+        acl = _V39_NS_REF.get("ACL") or STATE.get("acl")
+        if acl and hasattr(acl, "list_role"):
+            for a in acl.list_role("admin"):
+                aid = int(a.get("user_id") or 0)
+                if aid > 0 and aid not in removed and aid not in _v39_owner_ids() and aid not in items:
+                    items[aid] = {"user_id": aid, "label": str(a.get("username") or ""), "added_bg": ""}
+    except Exception:
+        pass
+    return list(items.values())
+
+
+def _v39_add_admin(target_uid: int, label: str = "") -> str:
+    target_uid = int(target_uid)
+    now_bg = datetime.datetime.now(_V39_BG_TZ).strftime("%Y-%m-%d %H:%M")
+    with sqlite3.connect(str(_v39_omega_db_path()), timeout=6) as c:
+        c.execute("DELETE FROM v39_removed_admins WHERE user_id=?", (target_uid,))
+        c.execute(
+            "INSERT OR REPLACE INTO v39_admins (user_id, label, added_bg) VALUES (?,?,?)",
+            (target_uid, str(label or "")[:40], now_bg),
+        )
+        c.commit()
+    try:
+        with _db() as c:
+            cols = [r[1] for r in c.execute("PRAGMA table_info(bot_admins)").fetchall()]
+            id_col = next((k for k in ("user_id", "uid", "id") if k in cols), None)
+            if id_col:
+                c.execute(f"INSERT OR IGNORE INTO bot_admins ({id_col}) VALUES (?)", (target_uid,))
+                c.commit()
+    except Exception:
+        pass
+    try:
+        acl = _V39_NS_REF.get("ACL") or STATE.get("acl")
+        if acl and hasattr(acl, "set_role"):
+            acl.set_role(target_uid, "admin", label or "")
+    except Exception:
+        pass
+    return f"✅ تم رفع الأدمن (<code>{target_uid}</code>) بنجاح."
+
+
+def _v39_del_admin(target_uid: int) -> str:
+    target_uid = int(target_uid)
+    if target_uid in _v39_owner_ids():
+        return "⚠️ لا يمكن إزالة المطور الأساسي."
+    now_bg = datetime.datetime.now(_V39_BG_TZ).strftime("%Y-%m-%d %H:%M")
+    with sqlite3.connect(str(_v39_omega_db_path()), timeout=6) as c:
+        c.execute("DELETE FROM v39_admins WHERE user_id=?", (target_uid,))
+        c.execute("INSERT OR REPLACE INTO v39_removed_admins (user_id, removed_bg) VALUES (?,?)", (target_uid, now_bg))
+        c.commit()
+    try:
+        with _db() as c:
+            cols = [r[1] for r in c.execute("PRAGMA table_info(bot_admins)").fetchall()]
+            id_col = next((k for k in ("user_id", "uid", "id") if k in cols), None)
+            if id_col:
+                c.execute(f"DELETE FROM bot_admins WHERE {id_col}=?", (target_uid,))
+                c.commit()
+    except Exception:
+        pass
+    try:
+        acl = _V39_NS_REF.get("ACL") or STATE.get("acl")
+        if acl:
+            if hasattr(acl, "remove_user"):
+                acl.remove_user(target_uid)
+            elif hasattr(acl, "set_role"):
+                acl.set_role(target_uid, "user", "")
+    except Exception:
+        pass
+    return f"🗑️ تم حذف الأدمن (<code>{target_uid}</code>) وإلغاء صلاحياته."
+
+
+def _v39_is_authorized(uid: int, uname: str = "") -> bool:
+    try:
+        uid_i = int(uid)
+    except Exception:
+        return False
+    if _v39_is_owner(uid_i, uname):
+        return True
+    return any(int(a["user_id"]) == uid_i for a in _v39_list_admins())
+
+
+# Override is_admin so removed admins lose access immediately and added admins gain access everywhere
+if callable(globals().get("is_admin")) and not getattr(is_admin, "_v39_wrapped", False):
+    _v39_orig_is_admin = is_admin
+    def is_admin(uid: int = 0, uname: str = "") -> bool:
+        return _v39_is_authorized(uid, uname)
+    is_admin._v39_wrapped = True
+
+
+# Disable private VIP DM subscribers completely (VIP Channel remains 100% active)
+if callable(globals().get("list_active_vip_ids")) and not getattr(list_active_vip_ids, "_v39_wrapped", False):
+    def list_active_vip_ids():
+        return []
+    list_active_vip_ids._v39_wrapped = True
+
+
+def _v39_stranger_reply(chat_id: int) -> None:
+    dev_h = _v39_dev_handle()
+    dev_u = dev_h.lstrip("@")
+    txt = (
+        "🔒 <b>عذراً، هذا البوت مخصص فقط للمطور والإدارة.</b>\n\n"
+        f"👨‍💻 <b>معرّف المطور:</b> {html.escape(dev_h)}"
+    )
+    kb = {"inline_keyboard": [[{"text": f"👨‍💻 التواصل مع المطور {dev_h}", "url": f"https://t.me/{dev_u}"}]]}
+    try:
+        pro_tg_api("sendMessage", {"chat_id": int(chat_id), "text": txt, "parse_mode": "HTML", "reply_markup": kb})
+    except Exception:
+        pass
+
+
+def view_admins_v39(notice: str = ""):
+    dev_h = _v39_dev_handle()
+    admins = _v39_list_admins()
+    note_b = f"\n✨ <i>{notice}</i>\n" if notice else ""
+    if admins:
+        a_lines = []
+        for idx, a in enumerate(admins, 1):
+            lbl = f" ({html.escape(a['label'])})" if a.get("label") else ""
+            a_lines.append(f"  {idx}. <code>{a['user_id']}</code>{lbl}")
+        a_blk = "\n".join(a_lines)
+    else:
+        a_blk = "  <i>لا يوجد أدمنية مرفوعون حالياً غير المطور.</i>"
+
+    txt = (
+        "👮 <b>إدارة الأدمنية وقفل الخاص — للمطور فقط</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━"
+        f"{note_b}\n"
+        f"👑 <b>المطور الأساسي:</b> {html.escape(dev_h)}\n"
+        "🔒 <b>حالة الخاص:</b> <b>مقفل للغرباء (بدون اشتراكات)</b>\n"
+        "🔔 <b>إشعارات الخاص:</b> <b>المهم فقط (التعلّم، الخسائر، التقارير، الطوارئ)</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"👮 <b>الأدمنية الحاليون ({len(admins)}):</b>\n<blockquote>{a_blk}</blockquote>\n"
+        "💡 <i>يمكنك أيضاً استخدام: <code>/addadmin الآيدي</code> أو <code>/deladmin الآيدي</code></i>"
+    )
+    rows = [[{"text": "➕ رفع أدمن جديد", "callback_data": "apexui:admins_v39:add"}]]
+    for a in admins[:10]:
+        aid = a["user_id"]
+        rows.append([{"text": f"🗑️ حذف الأدمن ({aid})", "callback_data": f"apexui:admins_v39:del:{aid}"}])
+    rows.append([
+        {"text": "🔄 تحديث", "callback_data": "apexui:admins_v39"},
+        {"text": "🏠 القائمة الرئيسية", "callback_data": "apexui:home"},
+    ])
+    return txt, {"inline_keyboard": rows}
+
+
+def _v39_handle_admin_callback(data: str, uid: int, uname: str):
+    if not _v39_is_owner(uid, uname):
+        return None, None, "🔒 إدارة الأدمنية مخصصة للمطور فقط."
+    if data == "apexui:admins_v39":
+        _V39_WAIT_ADMIN.pop(int(uid), None)
+        t, kb = view_admins_v39()
+        return t, kb, ""
+    if data == "apexui:admins_v39:add":
+        _V39_WAIT_ADMIN[int(uid)] = time.time()
+        txt = (
+            "➕ <b>رفع أدمن جديد</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "أرسل الآن <b>رقم الآيدي (ID)</b> للشخص الذي تريد رفعه أدمن، "
+            "أو <b>أعد توجيه رسالة منه</b> هنا مباشرة.\n\n"
+            "💡 مثال: <code>123456789</code>"
+        )
+        kb = {"inline_keyboard": [[{"text": "❌ إلغاء والعودة", "callback_data": "apexui:admins_v39:cancel"}]]}
+        return txt, kb, "أرسل الآيدي أو وجّه رسالة من الشخص الآن"
+    if data == "apexui:admins_v39:cancel":
+        _V39_WAIT_ADMIN.pop(int(uid), None)
+        t, kb = view_admins_v39("تم إلغاء الإضافة.")
+        return t, kb, "تم الإلغاء"
+    if data.startswith("apexui:admins_v39:del:"):
+        try:
+            tid = int(data.split(":")[-1])
+            msg = _v39_del_admin(tid)
+        except Exception:
+            msg = "⚠️ تعذّر قراءة الآيدي."
+        t, kb = view_admins_v39(msg)
+        return t, kb, "تم تحديث الأدمنية ✅"
+    t, kb = view_admins_v39()
+    return t, kb, ""
+
+
+def _v39_handle_owner_dm_command(msg: dict) -> bool:
+    """Handle owner /addadmin, /deladmin, /admins and interactive waiting-for-admin-ID input."""
+    if not isinstance(msg, dict):
+        return False
+    chat = msg.get("chat") or {}
+    if str(chat.get("type") or "") != "private":
+        return False
+    frm = msg.get("from") or {}
+    uid = int(frm.get("id") or 0)
+    uname = str(frm.get("username") or "")
+    cid = int(chat.get("id") or uid)
+    txt = str(msg.get("text") or "").strip()
+
+    if not _v39_is_owner(uid, uname):
+        return False
+
+    # 1) Direct commands
+    low = txt.lower()
+    if low.startswith("/addadmin"):
+        parts = txt.split()
+        nums = re.findall(r"\d{5,15}", txt)
+        if not nums:
+            pro_tg_api("sendMessage", {"chat_id": cid, "text": "⚠️ اكتب الأمر مع الآيدي هكذا:\n<code>/addadmin 123456789</code>", "parse_mode": "HTML"})
+            return True
+        tid = int(nums[0])
+        lbl = parts[2] if len(parts) >= 3 else ""
+        res_m = _v39_add_admin(tid, lbl)
+        t, kb = view_admins_v39(res_m)
+        pro_tg_api("sendMessage", {"chat_id": cid, "text": t, "parse_mode": "HTML", "reply_markup": kb})
+        return True
+
+    if low.startswith("/deladmin"):
+        nums = re.findall(r"\d{5,15}", txt)
+        if not nums:
+            pro_tg_api("sendMessage", {"chat_id": cid, "text": "⚠️ اكتب الأمر مع الآيدي هكذا:\n<code>/deladmin 123456789</code>", "parse_mode": "HTML"})
+            return True
+        res_m = _v39_del_admin(int(nums[0]))
+        t, kb = view_admins_v39(res_m)
+        pro_tg_api("sendMessage", {"chat_id": cid, "text": t, "parse_mode": "HTML", "reply_markup": kb})
+        return True
+
+    if low in ("/admins", "/admin"):
+        t, kb = view_admins_v39()
+        pro_tg_api("sendMessage", {"chat_id": cid, "text": t, "parse_mode": "HTML", "reply_markup": kb})
+        return True
+
+    # 2) Interactive waiting for admin ID (after pressing ➕ رفع أدمن جديد)
+    ts_w = _V39_WAIT_ADMIN.get(uid)
+    if ts_w and (time.time() - ts_w) <= 300.0:
+        if low in ("إلغاء", "الغاء", "cancel", "/cancel"):
+            _V39_WAIT_ADMIN.pop(uid, None)
+            t, kb = view_admins_v39("تم إلغاء رفع الأدمن.")
+            pro_tg_api("sendMessage", {"chat_id": cid, "text": t, "parse_mode": "HTML", "reply_markup": kb})
+            return True
+        target_uid = 0
+        lbl = ""
+        fwd = msg.get("forward_from") or {}
+        if isinstance(fwd, dict) and fwd.get("id"):
+            target_uid = int(fwd["id"])
+            lbl = str(fwd.get("username") or fwd.get("first_name") or "")
+        else:
+            nums = re.findall(r"\d{5,15}", txt)
+            if nums:
+                target_uid = int(nums[0])
+        if target_uid > 0:
+            _V39_WAIT_ADMIN.pop(uid, None)
+            res_m = _v39_add_admin(target_uid, lbl)
+            t, kb = view_admins_v39(res_m)
+            pro_tg_api("sendMessage", {"chat_id": cid, "text": t, "parse_mode": "HTML", "reply_markup": kb})
+            return True
+        if not txt.startswith("/"):
+            pro_tg_api("sendMessage", {"chat_id": cid, "text": "⚠️ لم أجد آيدي رقمي صحيح. أرسل الآيدي بالأرقام أو أعد توجيه رسالة من الشخص (أو اكتب إلغاء).", "parse_mode": "HTML"})
+            return True
+    elif ts_w:
+        _V39_WAIT_ADMIN.pop(uid, None)
+
+    return False
+
+
+def _v39_filter_updates_list(updates: list) -> list:
+    global _V39_MIN_OFFSET
+    if not isinstance(updates, list) or not updates:
+        return updates
+    kept = []
+    for u in updates:
+        if not isinstance(u, dict):
+            kept.append(u)
+            continue
+        uid_upd = int(u.get("update_id") or 0)
+        if uid_upd > 0:
+            if uid_upd in _V39_SEEN_UPDATES:
+                _V39_MIN_OFFSET = max(_V39_MIN_OFFSET, uid_upd + 1)
+                continue
+        # Check private message
+        msg = u.get("message") or u.get("edited_message")
+        if isinstance(msg, dict):
+            chat = msg.get("chat") or {}
+            if str(chat.get("type") or "") == "private":
+                frm = msg.get("from") or {}
+                uid = int(frm.get("id") or 0)
+                uname = str(frm.get("username") or "")
+                cid = int(chat.get("id") or uid)
+                if not _v39_is_authorized(uid, uname):
+                    if uid_upd > 0:
+                        _V39_SEEN_UPDATES.add(uid_upd)
+                        _V39_MIN_OFFSET = max(_V39_MIN_OFFSET, uid_upd + 1)
+                    _v39_stranger_reply(cid)
+                    continue
+                if _v39_handle_owner_dm_command(msg):
+                    if uid_upd > 0:
+                        _V39_SEEN_UPDATES.add(uid_upd)
+                        _V39_MIN_OFFSET = max(_V39_MIN_OFFSET, uid_upd + 1)
+                    continue
+        # Check private callback query
+        cb = u.get("callback_query")
+        if isinstance(cb, dict):
+            frm = cb.get("from") or {}
+            uid = int(frm.get("id") or 0)
+            uname = str(frm.get("username") or "")
+            cmsg = cb.get("message") or {}
+            chat = cmsg.get("chat") or {}
+            if str(chat.get("type") or "private") == "private" and not _v39_is_authorized(uid, uname):
+                if uid_upd > 0:
+                    _V39_SEEN_UPDATES.add(uid_upd)
+                    _V39_MIN_OFFSET = max(_V39_MIN_OFFSET, uid_upd + 1)
+                dev_h = _v39_dev_handle()
+                try:
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb.get("id", ""), "text": f"🔒 البوت مخصص للمطور ({dev_h}) والإدارة فقط.", "show_alert": True})
+                except Exception:
+                    pass
+                cid = int(chat.get("id") or uid)
+                if cid > 0:
+                    _v39_stranger_reply(cid)
+                continue
+        kept.append(u)
+    if len(_V39_SEEN_UPDATES) > 400:
+        _V39_SEEN_UPDATES.clear()
+    return kept
+
+
+def _v39_clean_dm_kb(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        return payload
+    rm = payload.get("reply_markup")
+    if not isinstance(rm, dict):
+        return payload
+    kb = rm.get("inline_keyboard")
+    if not isinstance(kb, list) or not kb:
+        return payload
+    # Only touch DM keyboards (never touch channel messages!)
+    cid_s = str(payload.get("chat_id") or "").strip()
+    if cid_s.startswith("@") or cid_s.startswith("-100"):
+        return payload
+
+    new_kb = []
+    all_cbs = set()
+    for row in kb:
+        if not isinstance(row, list):
+            continue
+        new_row = []
+        for btn in row:
+            if not isinstance(btn, dict):
+                continue
+            cb = str(btn.get("callback_data") or "")
+            if cb in _V39_HIDE_CBS or any(cb.startswith(p) for p in _V39_HIDE_PREFIXES):
+                continue
+            new_row.append(btn)
+            if cb:
+                all_cbs.add(cb)
+        if new_row:
+            new_kb.append(new_row)
+
+    # Inject clean Admin Management button in Home / Admin panel
+    is_home_or_admin = ("apexui:dna" in all_cbs) or ("apexui:health" in all_cbs and "apexui:home" in all_cbs)
+    if is_home_or_admin and "apexui:admins_v39" not in all_cbs:
+        ins_row = [{"text": "👮 إدارة الأدمنية (قفل الخاص)", "callback_data": "apexui:admins_v39"}]
+        if "apexui:omega" in all_cbs and len(new_kb) >= 3:
+            new_kb.insert(3, ins_row)
+        else:
+            new_kb.insert(max(len(new_kb) - 1, 0), ins_row)
+
+    new_pl = dict(payload)
+    new_rm = dict(rm)
+    new_rm["inline_keyboard"] = new_kb
+    new_pl["reply_markup"] = new_rm
+    return new_pl
+
+
+def _v39_should_block_dm_noise(method: str, payload: dict) -> bool:
+    if method != "sendMessage" or not isinstance(payload, dict):
+        return False
+    cid_s = str(payload.get("chat_id") or "").strip()
+    if not cid_s or cid_s.startswith("@") or cid_s.startswith("-100"):
+        return False
+    try:
+        cid_i = int(cid_s)
+    except Exception:
+        return False
+    txt = str(payload.get("text") or "")
+    # Never send VIP expiry/subscription DMs to anyone
+    if any(k in txt for k in ("ينتهي اشتراك", "تجديد الاشتراك", "انتهى اشتراك", "اشتراكك في VIP")):
+        return True
+    # Block unauthorized strangers from receiving anything except our official lock notice
+    if not _v39_is_authorized(cid_i, ""):
+        if "مخصص فقط للمطور" not in txt:
+            return True
+    return False
+
+
+# Wrap keyboard cleaner into existing v37/v38 chain
+if callable(globals().get("_v37_inject_kb")) and not getattr(_v37_inject_kb, "_v39_wrapped", False):
+    _v39_orig_inj = _v37_inject_kb
+    def _v37_inject_kb(payload):
+        return _v39_clean_dm_kb(_v39_orig_inj(payload))
+    _v37_inject_kb._v39_wrapped = True
+
+
+# Wrap pro_tg_api to enforce DM noise filter + clean keyboards + getUpdates guard
+if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v39_wrapped", False):
+    _v39_orig_ptg = pro_tg_api
+    def pro_tg_api(method, payload=None, *args, **kwargs):
+        global _V39_MIN_OFFSET
+        if method == "getUpdates" and isinstance(payload, dict) and _V39_MIN_OFFSET > 0:
+            payload = dict(payload)
+            payload["offset"] = max(int(payload.get("offset") or 0), _V39_MIN_OFFSET)
+        if isinstance(payload, dict):
+            if _v39_should_block_dm_noise(method, payload):
+                return {"ok": True, "v39_dm_filtered": True}
+            if method in ("sendMessage", "editMessageText"):
+                payload = _v39_clean_dm_kb(payload)
+        res = _v39_orig_ptg(method, payload, *args, **kwargs)
+        if method == "getUpdates" and isinstance(res, dict) and isinstance(res.get("result"), list):
+            res = dict(res)
+            res["result"] = _v39_filter_updates_list(res["result"])
+        return res
+    pro_tg_api._v39_wrapped = True
+
+
+# Wrap publish_period_report so Owner ALWAYS gets Daily/Weekly/Monthly reports in DM while channels keep working
+if callable(globals().get("publish_period_report")) and not getattr(publish_period_report, "_v39_wrapped", False):
+    _v39_orig_pub_rep = publish_period_report
+    def publish_period_report(period: str = "daily", target: str = "both"):
+        res = _v39_orig_pub_rep(period, target)
+        try:
+            now_d = datetime.datetime.now(_V39_BG_TZ)
+            pkey = now_d.strftime("%Y-%m-%d") if period == "daily" else (now_d.strftime("%Y-W%W") if period == "weekly" else now_d.strftime("%Y-%m"))
+            skey = f"v39_owner_rep_{period}"
+            if get_setting(skey, "") != pkey:
+                rep_txt = CHM.build_period_report_text(period, CHM.get_channel_cfg("public"))
+                if rep_txt:
+                    for oid in _v39_owner_ids():
+                        pro_tg_api("sendMessage", {"chat_id": int(oid), "text": rep_txt, "parse_mode": "HTML"})
+                    set_setting(skey, pkey)
+        except Exception:
+            pass
+        return res
+    publish_period_report._v39_wrapped = True
+
+
+# Force DM-quiet defaults and hook runtime handlers inside tg_relay_bot.py
+if callable(globals().get("install")) and not getattr(install, "_v39_wrapped", False):
+    _v39_orig_install = install
+    def install(ns):
+        res = _v39_orig_install(ns)
+        _V39_NS_REF.clear()
+        _V39_NS_REF.update(ns)
+        # Lock private DM signals & force-sub OFF permanently
+        try:
+            set_setting("private_signals", "0")
+            set_setting("notify_owner_training", "0")
+            set_setting("fsub_enabled", "0")
+            set_setting("force_sub", "0")
+            acl = ns.get("ACL") or STATE.get("acl")
+            if acl and hasattr(acl, "set_setting"):
+                acl.set_setting("private_signals", "0")
+                acl.set_setting("notify_owner_training", "0")
+        except Exception:
+            pass
+
+        # Hook ns["tg_call"] (primary polling & sending bridge in tg_relay_bot.py)
+        orig_tc = ns.get("tg_call")
+        if callable(orig_tc) and not getattr(orig_tc, "_v39_wrapped", False):
+            def _v39_tg_call(method, data=None, *args, **kwargs):
+                global _V39_MIN_OFFSET
+                if method == "getUpdates" and isinstance(data, dict) and _V39_MIN_OFFSET > 0:
+                    data = dict(data)
+                    data["offset"] = max(int(data.get("offset") or 0), _V39_MIN_OFFSET)
+                if isinstance(data, dict):
+                    if _v39_should_block_dm_noise(method, data):
+                        return {"ok": True, "v39_dm_filtered": True}
+                    if method in ("sendMessage", "editMessageText"):
+                        data = _v39_clean_dm_kb(data)
+                out = orig_tc(method, data, *args, **kwargs)
+                if method == "getUpdates" and isinstance(out, dict) and isinstance(out.get("result"), list):
+                    out = dict(out)
+                    out["result"] = _v39_filter_updates_list(out["result"])
+                return out
+            _v39_tg_call._v39_wrapped = True
+            ns["tg_call"] = _v39_tg_call
+
+        # Secondary belt-and-suspenders guard on message & callback handlers in ns
+        for hname in ("handle_message", "process_message", "on_message", "handle_text", "handle_command"):
+            orig_h = ns.get(hname)
+            if callable(orig_h) and not getattr(orig_h, "_v39_wrapped", False):
+                def _make_msg_guard(fn):
+                    def _guarded(msg, *args, **kwargs):
+                        if isinstance(msg, dict):
+                            chat = msg.get("chat") or {}
+                            if str(chat.get("type") or "") == "private":
+                                frm = msg.get("from") or {}
+                                uid = int(frm.get("id") or 0)
+                                uname = str(frm.get("username") or "")
+                                cid = int(chat.get("id") or uid)
+                                mid = int(msg.get("message_id") or 0)
+                                mkey = (cid, mid)
+                                if not _v39_is_authorized(uid, uname):
+                                    if mkey not in _V39_SEEN_MSGS:
+                                        _V39_SEEN_MSGS.add(mkey)
+                                        _v39_stranger_reply(cid)
+                                    return None
+                                if _v39_handle_owner_dm_command(msg):
+                                    return None
+                        return fn(msg, *args, **kwargs)
+                    _guarded._v39_wrapped = True
+                    return _guarded
+                ns[hname] = _make_msg_guard(orig_h)
+
+        orig_cb = ns.get("handle_callback")
+        if callable(orig_cb) and not getattr(orig_cb, "_v39_wrapped", False):
+            def _v39_guarded_cb(cb, *args, **kwargs):
+                if isinstance(cb, dict):
+                    frm = cb.get("from") or {}
+                    uid = int(frm.get("id") or 0)
+                    uname = str(frm.get("username") or "")
+                    cmsg = cb.get("message") or {}
+                    chat = cmsg.get("chat") or {}
+                    if str(chat.get("type") or "private") == "private" and not _v39_is_authorized(uid, uname):
+                        dev_h = _v39_dev_handle()
+                        try:
+                            pro_tg_api("answerCallbackQuery", {"callback_query_id": cb.get("id", ""), "text": f"🔒 البوت مخصص للمطور ({dev_h}) والإدارة فقط.", "show_alert": True})
+                        except Exception:
+                            pass
+                        cid = int(chat.get("id") or uid)
+                        if cid > 0:
+                            _v39_stranger_reply(cid)
+                        return None
+                return orig_cb(cb, *args, **kwargs)
+            _v39_guarded_cb._v39_wrapped = True
+            ns["handle_callback"] = _v39_guarded_cb
+
+        return res
+    install._v39_wrapped = True
+

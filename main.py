@@ -579,6 +579,23 @@ class TradeTracker:
                     "strategy_name": t.get("strategy_name", t["strategy_id"]), "note": note, "is_training": is_priv,
                 })
                 print(f"[CLOSE] {st} {t['side']} @ {round(ex,2)} ({calc_pips(tot_usd):+d} pips | {tot_r:+.2f}R) | {ci['lessons']}", flush=True)
+                if (not is_priv) and (tot_r < -0.05 or st in ("SL_HIT", "EARLY_LOSS_CUT")):
+                    try:
+                        _sd39 = "🟢 شراء" if t.get("side") == "BUY" else "🔴 بيع"
+                        _pips39 = calc_pips(tot_usd)
+                        _les39 = str((ci or {}).get("lessons") or "تحديث أوزان الخبراء وذاكرة الأخطاء")
+                        relay.emit({
+                            "type": "LAB_REPORT",
+                            "text": (
+                                f"🧠 <b>تنبيه تعلّم بعد خسارة (#{t['trade_uid']}):</b>\n"
+                                f"<blockquote>• الصفقة: {_sd39} | الإغلاق: <code>{round(ex, 2)}</code> ({_pips39:+d} نقطة | <code>{tot_r:+.2f}R</code>)\n"
+                                f"• السبب: <code>{st}</code>\n"
+                                f"• 📚 <b>سأتعلّم منها الآن:</b> {_les39}\n"
+                                "• 🛡️ تم تسجيل الخطأ في الذاكرة وتفعيل المراقبة لتفادي تكراره ✅</blockquote>"
+                            ),
+                        })
+                    except Exception:
+                        pass
                 if not is_priv:
                     import datetime as _dt36
                     _dcode = float(_dt36.datetime.now(_dt36.timezone.utc).strftime("%Y%m%d"))
@@ -815,3 +832,5 @@ if __name__ == "__main__":
 # [APEX_UPGRADE_V31_DAY1]
 
 # [APEX_UPGRADE_V36_ELITE]
+
+# [APEX_UPGRADE_V39_OWNER_DM]
