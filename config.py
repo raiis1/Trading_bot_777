@@ -22,7 +22,7 @@ DATA_TICKER = os.getenv("DATA_TICKER", "GC=F")
 SCAN_INTERVAL_SEC = int(os.getenv("SCAN_INTERVAL_SEC", "15"))
 
 # Calibrated Gold (XAU/USD) Boundaries for 40-50+ Sequential Trades/Day
-MIN_SL_USD = 6.8
+MIN_SL_USD = 6.2
 MAX_SL_USD = 10.5
 TRAIL_STEP_USD = float(os.getenv("TRAIL_STEP_USD", "2.00"))
 
@@ -31,8 +31,8 @@ TARGET_TRADES_MIN = int(os.getenv("TARGET_TRADES_MIN", "45"))
 TARGET_TRADES_MAX = int(os.getenv("TARGET_TRADES_MAX", "55"))
 MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "75"))
 MAX_OPEN_TRADES = 1
-MIN_COOLDOWN_SEC = 300
-MAX_HOLD_MINUTES = 40
+MIN_COOLDOWN_SEC = 90
+MAX_HOLD_MINUTES = 36
 
 # 16-Expert Council Consensus & Learning
 STRATEGIES_PER_REGIME = int(os.getenv("STRATEGIES_PER_REGIME", "6"))
@@ -53,3 +53,5 @@ DB_PATH = Path(os.getenv("DB_PATH", "data/apex_v15.db"))
 REPORT_HOUR_BAGHDAD = int(os.getenv("REPORT_HOUR_BAGHDAD", "23"))
 
 # [APEX_FIX_V41_STOP_BLEEDING]
+
+# [APEX_FIX_V43_FULL_SIGNAL_REPAIR]

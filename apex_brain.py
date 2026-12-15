@@ -462,7 +462,7 @@ def _v41_install_stop_bleeding_brain():
         if is_live_scan:
             last_l = float(getattr(self, '_v41_last_loss_ts', 0.0))
             streak = int(getattr(self, '_v41_loss_streak', 0))
-            cd_sec = 900.0 if streak >= 2 else (600.0 if streak == 1 else 0.0)
+            cd_sec = 360.0 if streak >= 2 else (180.0 if streak == 1 else 0.0)
             if cd_sec > 0.0 and last_l > 0.0 and (time.time() - last_l) < cd_sec:
                 rem_m = int((cd_sec - (time.time() - last_l)) / 60.0) + 1
                 try:
@@ -478,8 +478,8 @@ def _v41_install_stop_bleeding_brain():
                 ent = float(plan['entry'])
                 sl = float(plan['sl'])
                 sl_d = abs(ent - sl)
-                if sl_d < 6.80:
-                    new_d = 6.80
+                if sl_d < 6.20:
+                    new_d = 6.20
                     plan['sl'] = round(ent - new_d, 2) if ib else round(ent + new_d, 2)
                     if 'risk' in plan:
                         plan['risk'] = new_d
@@ -513,3 +513,5 @@ def _v41_install_stop_bleeding_brain():
     ApexDNABrain._v41_patched = True
 
 _v41_install_stop_bleeding_brain()
+
+# [APEX_FIX_V43_FULL_SIGNAL_REPAIR]

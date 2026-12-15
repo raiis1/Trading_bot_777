@@ -141,6 +141,7 @@ def _is_protected_message(t: str) -> bool:
         ("نقطة الدخول" in t and ("SL" in t or "TP" in t or "وقف الخسارة" in t))
         or ("GOLD BUY" in t and "TP" in t)
         or ("GOLD SELL" in t and "TP" in t)
+        or (("BUY" in t or "SELL" in t) and ("SL" in t or "TP" in t or "نقطة الدخول" in t))
     ):
         return True
     # 2) Periodic / closing day reports -> MUST keep all numbers
@@ -292,6 +293,8 @@ def transform_channel_text(text: str, slot: str = "public", ev: dict = None, rep
         return text, False
 
     ctx_ev = ev if isinstance(ev, dict) else get_event_ctx()
+    if isinstance(ctx_ev, dict) and str(ctx_ev.get('type') or '').upper() == 'SIGNAL_OPEN':
+        return text, False
     classified = _classify_from_event(ctx_ev) or _classify_from_text(t)
     if not classified:
         return text, False
@@ -460,3 +463,5 @@ def should_send_dev_dm(ev: dict) -> bool:
         _DM_DEDUP[key] = now
     return True
 
+
+# [APEX_FIX_V43_FULL_SIGNAL_REPAIR]
