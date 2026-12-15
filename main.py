@@ -841,5 +841,3 @@ try:
     _v40_mod.attach_main_v40(RelayBridge)
 except Exception as _v40_err:
     print(f"[V40_HOOK_WARN:main.py] {_v40_err}", flush=True)
-
-# [APEX_UPGRADE_V42_CLEAN_CHANNELS]
