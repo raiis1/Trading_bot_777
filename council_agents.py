@@ -1444,3 +1444,10 @@ def _v37_install_smart_profit_lock():
     SupremeCouncil16.evaluate_live_management = _v37_evaluate_live_management
 
 _v37_install_smart_profit_lock()
+
+# [APEX_UPGRADE_V38_OMEGA]
+try:
+    import apex_omega_core as _omega38_mod
+    _omega38_mod.attach_council(SupremeCouncil16)
+except Exception as _omega38_err:
+    print(f"[OMEGA_HOOK_WARN:council_agents.py] {_omega38_err}", flush=True)

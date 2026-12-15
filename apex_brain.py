@@ -435,3 +435,10 @@ class ApexDNABrain:
 # [APEX_UPGRADE_V30]
 
 # [APEX_UPGRADE_V36_ELITE]
+
+# [APEX_UPGRADE_V38_OMEGA]
+try:
+    import apex_omega_core as _omega38_mod
+    _omega38_mod.attach_brain(ApexDNABrain)
+except Exception as _omega38_err:
+    print(f"[OMEGA_HOOK_WARN:apex_brain.py] {_omega38_err}", flush=True)

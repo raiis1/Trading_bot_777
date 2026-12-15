@@ -3130,6 +3130,21 @@ def _safe_handle_ui(u: dict):
                 t, kb = view_reports_center(period, uid, uname, st_txt)
                 _edit_or_send(cid, mid, t, kb); return
 
+            # [V38_NATIVE_OMEGA]
+            if data == "apexui:omega" or data.startswith("apexui:omega:"):
+                if not is_admin(uid, uname):
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🔒 هذه الصلاحية للمطور والإدارة فقط.", "show_alert": True})
+                    return
+                try:
+                    import apex_omega_core as _om38
+                    t, kb, toast = _om38.handle_omega_callback(data)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": toast[:180]} if toast else {"callback_query_id": cb_id})
+                    _edit_or_send(cid, mid, t, kb)
+                except Exception as _e38:
+                    print(f"[V38_OMEGA_UI_ERR] {_e38}", flush=True)
+                    pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⚠️ خطأ: {_e38}"[:180], "show_alert": True})
+                return
+
             # [V37_NATIVE_PUBCTRL]
             if data == "apexui:pubctrl" or data.startswith("apexui:pubset:"):
                 if not is_admin(uid, uname):
@@ -3773,3 +3788,35 @@ if callable(globals().get("install")) and not getattr(install, "_v37_wrapped", F
         _v37_hook_runtime(ns)
         return res
     install._v37_wrapped = True
+
+# [APEX_UPGRADE_V38_OMEGA]
+try:
+    import apex_omega_core as _om38_ui
+    if callable(globals().get("_v37_inject_kb")) and not getattr(_v37_inject_kb, "_v38_wrapped", False):
+        _v38_orig_inj = _v37_inject_kb
+        def _v37_inject_kb(payload):
+            return _om38_ui.inject_omega_home_button(_v38_orig_inj(payload))
+        _v37_inject_kb._v38_wrapped = True
+    elif callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v38_wrapped", False):
+        _v38_orig_ptg = pro_tg_api
+        def pro_tg_api(method, payload=None, *args, **kwargs):
+            if method in ("sendMessage", "editMessageText") and isinstance(payload, dict):
+                payload = _om38_ui.inject_omega_home_button(payload)
+            return _v38_orig_ptg(method, payload, *args, **kwargs)
+        pro_tg_api._v38_wrapped = True
+    if callable(globals().get("install")) and not getattr(install, "_v38_wrapped", False):
+        _v38_orig_install = install
+        def install(ns):
+            res = _v38_orig_install(ns)
+            orig_de = ns.get("dispatch_event")
+            if callable(orig_de) and not getattr(orig_de, "_v38_dedup", False):
+                def _v38_dedup_dispatch(ev):
+                    if _om38_ui.is_duplicate_event(ev):
+                        return {"ok": True, "dedup_skipped": True}
+                    return orig_de(ev)
+                _v38_dedup_dispatch._v38_dedup = True
+                ns["dispatch_event"] = _v38_dedup_dispatch
+            return res
+        install._v38_wrapped = True
+except Exception as _e38_pc:
+    print(f"[OMEGA_PROCORE_WARN] {_e38_pc}", flush=True)

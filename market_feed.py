@@ -355,3 +355,10 @@ _amg_install_market_guard()
 # [APEX_UPGRADE_V36_ELITE]
 
 # [APEX_UPGRADE_V37_NO_ROLLOVER]
+
+# [APEX_UPGRADE_V38_OMEGA]
+try:
+    import apex_omega_core as _omega38_mod
+    _omega38_mod.attach_market_feed(MarketFeed)
+except Exception as _omega38_err:
+    print(f"[OMEGA_HOOK_WARN:market_feed.py] {_omega38_err}", flush=True)
