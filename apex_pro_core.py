@@ -5241,3 +5241,62 @@ for _v43_fn_name in list(globals().keys()):
             _v43_fn_name.startswith("view_") and ("ch" in _v43_fn_name or "pub" in _v43_fn_name)
         ):
             globals()[_v43_fn_name] = _v43_make_sync_wrap(_v43_fn)
+
+# [APEX_FIX_V43_3_TIME_12H]
+import re as _v43_3_re
+
+_V43_3_T24_RE = _v43_3_re.compile(r"(?<![:\d/.])([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?!\s*[صم]|[:\d.])")
+
+
+def _v43_3_to_12h(txt):
+    if not isinstance(txt, str) or ":" not in txt:
+        return txt
+    def _sub(m):
+        h = int(m.group(1))
+        mi = m.group(2)
+        se = m.group(3)
+        suf = "م" if h >= 12 else "ص"
+        h12 = h % 12
+        if h12 == 0:
+            h12 = 12
+        if se is not None:
+            return f"{h12:02d}:{mi}:{se} {suf}"
+        return f"{h12:02d}:{mi} {suf}"
+    return _V43_3_T24_RE.sub(_sub, txt)
+
+
+def _v43_3_wrap_private_time(method, payload):
+    if method in ("sendMessage", "editMessageText") and isinstance(payload, dict):
+        cid_s = str(payload.get("chat_id") or "").strip()
+        if cid_s and (not cid_s.startswith("-100")) and (not cid_s.startswith("@")):
+            txt = payload.get("text")
+            if isinstance(txt, str) and ":" in txt:
+                ntxt = _v43_3_to_12h(txt)
+                if ntxt != txt:
+                    new_pl = dict(payload)
+                    new_pl["text"] = ntxt
+                    return new_pl
+    return payload
+
+
+if callable(globals().get("pro_tg_api")) and not getattr(pro_tg_api, "_v43_3_t12", False):
+    _v43_3_orig_ptg = pro_tg_api
+    def pro_tg_api(method, payload=None, *args, **kwargs):
+        payload = _v43_3_wrap_private_time(method, payload)
+        return _v43_3_orig_ptg(method, payload, *args, **kwargs)
+    pro_tg_api._v43_3_t12 = True
+
+
+if callable(globals().get("install")) and not getattr(install, "_v43_3_t12", False):
+    _v43_3_orig_install = install
+    def install(ns):
+        res = _v43_3_orig_install(ns)
+        orig_tc = ns.get("tg_call")
+        if callable(orig_tc) and not getattr(orig_tc, "_v43_3_t12", False):
+            def _v43_3_tg_call(method, data=None, *args, **kwargs):
+                data = _v43_3_wrap_private_time(method, data)
+                return orig_tc(method, data, *args, **kwargs)
+            _v43_3_tg_call._v43_3_t12 = True
+            ns["tg_call"] = _v43_3_tg_call
+        return res
+    install._v43_3_t12 = True

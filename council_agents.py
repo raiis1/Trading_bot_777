@@ -1532,11 +1532,11 @@ def _v41_install_stop_bleeding_council():
                                 flips += 1
                             if d != 0:
                                 prev_d = d
-                        if span12 < 3.5 and flips >= 8:
+                        if span12 < 2.2 and flips >= 8:
                             ag = float(res.get('agree_pct') or 0.0)
-                            res['agree_pct'] = round(max(0.0, ag - 4.0), 1)
+                            res['agree_pct'] = round(max(0.0, ag - 1.5), 1)
                             if isinstance(res.get('summary_lines'), list):
-                                res['summary_lines'] = [f'🚫 نطاق عرضي متذبذب (مدى ${span12:.1f} | -4%)'] + res['summary_lines']
+                                res['summary_lines'] = [f'🚫 نطاق عرضي متذبذب (مدى ${span12:.1f} | -1.5%)'] + res['summary_lines']
             except Exception:
                 pass
             return res
@@ -1577,3 +1577,49 @@ def _v43_install_signal_flow_guard():
     SupremeCouncil16._v43_flow_patched = True
 
 _v43_install_signal_flow_guard()
+
+# [APEX_FIX_V43_3_TRUE_70_FLOW]
+def _v43_3_apply_floor(res):
+    if not isinstance(res, dict) or res.get("veto"):
+        return res
+    side = res.get("side")
+    reps = res.get("reports") or {}
+    cur_ag = float(res.get("agree_pct") or 0.0)
+    raw_pct = 0.0
+    if side in ("BUY", "SELL") and isinstance(reps, dict) and cur_ag >= 55.0:
+        sgn = 1.0 if side == "BUY" else -1.0
+        voted = [
+            float(v.get("vote", 0.0))
+            for v in reps.values()
+            if isinstance(v, dict) and abs(float(v.get("vote", 0.0))) >= 0.10
+        ]
+        if len(voted) >= 4:
+            aligned = sum(1 for v in voted if (v * sgn) > 0)
+            raw_pct = round(100.0 * aligned / len(voted), 1)
+            floor_pct = round(max(0.0, raw_pct - 2.0), 1)
+            if cur_ag < floor_pct:
+                cur_ag = floor_pct
+            if 69.2 <= cur_ag < 70.0 and raw_pct >= 70.0:
+                cur_ag = 70.0
+    if 69.5 <= cur_ag < 70.0:
+        cur_ag = 70.0
+    res["agree_pct"] = round(cur_ag, 1)
+    return res
+
+
+def _v43_3_install_true_70():
+    if getattr(SupremeCouncil16, "_v43_3_patched", False):
+        return
+    if hasattr(SupremeCouncil16, "deliberate"):
+        _v43_3_orig_delib = SupremeCouncil16.deliberate
+        def _v43_3_delib(self, m1, m5, *args, **kwargs):
+            res = _v43_3_orig_delib(self, m1, m5, *args, **kwargs)
+            try:
+                return _v43_3_apply_floor(res)
+            except Exception:
+                return res
+        SupremeCouncil16.deliberate = _v43_3_delib
+    SupremeCouncil16._v43_3_patched = True
+
+
+_v43_3_install_true_70()

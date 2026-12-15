@@ -31,7 +31,7 @@ TARGET_TRADES_MIN = int(os.getenv("TARGET_TRADES_MIN", "45"))
 TARGET_TRADES_MAX = int(os.getenv("TARGET_TRADES_MAX", "55"))
 MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "75"))
 MAX_OPEN_TRADES = 1
-MIN_COOLDOWN_SEC = 90
+MIN_COOLDOWN_SEC = 45
 MAX_HOLD_MINUTES = 36
 
 # 16-Expert Council Consensus & Learning
