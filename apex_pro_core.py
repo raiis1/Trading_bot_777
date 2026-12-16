@@ -2368,6 +2368,13 @@ def _pro_scheduler():
 # 7) RUNTIME INSTALLER INTO tg_relay_bot.py
 # =====================================================================
 def install(ns: dict):
+    # APEX_DEV_PANEL_V3_ATTACH
+    try:
+        import apex_dev_panel as _adp3
+        _adp3.install_dev_panel(ns)
+    except Exception:
+        pass
+
     if STATE["installed"]:
         return
     STATE["installed"] = True
