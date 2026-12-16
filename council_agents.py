@@ -1638,3 +1638,132 @@ try:
 except Exception as _rrg_err:
     print(f"[RR-GUARD] init warning: {_rrg_err}", flush=True)
 # === APEX_RR_GUARD_END ===
+
+# === VIBE_GOLD_EDGE_HOOK_V1 ===
+def _install_vibe_gold_edge():
+    import functools
+    try:
+        import vibe_gold_edge as _vge
+    except Exception as _e:
+        print(f"[VIBE-EDGE] load skipped: {_e}")
+        return
+    cls = globals().get("SupremeCouncil16")
+    if cls is None:
+        return
+    def _is_candle_seq(obj):
+        if obj is None:
+            return False
+        if hasattr(obj, "iloc") and hasattr(obj, "columns"):
+            return True
+        if isinstance(obj, (list, tuple)) and len(obj) >= 10:
+            first = obj[0]
+            if isinstance(first, dict) and any(k in first for k in ("close", "c", "Close")):
+                return True
+            if isinstance(first, (list, tuple)) and len(first) >= 4:
+                return True
+        return False
+    def _extract_m1_m5(args, kwargs):
+        m1 = kwargs.get("m1") or kwargs.get("df_m1") or kwargs.get("candles_m1")
+        m5 = kwargs.get("m5") or kwargs.get("df_m5") or kwargs.get("candles_m5")
+        if m1 is None and m5 is None:
+            for k in ("snap", "snapshot", "market", "data"):
+                val = kwargs.get(k)
+                if isinstance(val, dict):
+                    m1 = m1 or val.get("m1") or val.get("df_m1") or val.get("candles_m1")
+                    m5 = m5 or val.get("m5") or val.get("df_m5") or val.get("candles_m5")
+        if m1 is None or m5 is None:
+            seqs = [a for a in args[1:] if _is_candle_seq(a)]
+            if len(seqs) >= 2:
+                m1 = m1 if m1 is not None else seqs[0]
+                m5 = m5 if m5 is not None else seqs[1]
+            elif len(seqs) == 1:
+                m5 = m5 if m5 is not None else seqs[0]
+        return m1, m5
+    def _apply_vibe_result(res, m1, m5):
+        if not isinstance(res, dict):
+            return res
+        if _vge.is_halted():
+            for k in ("side", "direction", "action", "decision", "signal"):
+                if k in res and str(res[k]).upper() in ("BUY", "SELL", "LONG", "SHORT"):
+                    res[k] = "HOLD"
+            for k in ("approved", "allow", "can_trade"):
+                if k in res:
+                    res[k] = False
+            res["vibe_edge"] = {"halted": True, "reason": "GLOBAL_HALT_ACTIVE"}
+            return res
+        side, side_key = None, None
+        for k in ("side", "direction", "action", "decision", "signal"):
+            v = res.get(k)
+            if v and str(v).upper() in ("BUY", "SELL", "LONG", "SHORT"):
+                side, side_key = str(v).upper(), k
+                break
+        if not side:
+            return res
+        ev = _vge.evaluate_gold_edge(m1=m1, m5=m5, intended_side=side)
+        res["vibe_edge"] = {"score": ev["score"], "aligned": ev["aligned_score"], "conf_delta": ev["conf_delta"], "veto": ev["veto"], "hv_pct": ev.get("hv_pct"), "regime": ev.get("regime"), "vwap": ev.get("vwap"), "poc": ev.get("poc"), "sl_scale": ev["sl_scale"], "tp_scale": ev["tp_scale"], "reason": ev["reason"]}
+        conf_key = next((ck for ck in ("confidence", "consensus", "score", "conf", "final_score") if ck in res and isinstance(res[ck], (int, float))), None)
+        if conf_key is not None and ev["conf_delta"] != 0.0:
+            old_c = float(res[conf_key])
+            is_unit = 0.0 <= old_c <= 1.0
+            delta = (ev["conf_delta"] / 100.0) if is_unit else ev["conf_delta"]
+            new_c = old_c + delta
+            res[conf_key] = round(max(0.0, min(1.0, new_c)), 4) if is_unit else round(max(0.0, min(99.0, new_c)), 2)
+        if ev["veto"]:
+            cur_c = float(res.get(conf_key, 60.0)) if conf_key else 60.0
+            cur_pct = cur_c * 100.0 if cur_c <= 1.0 else cur_c
+            if cur_pct < 78.0:
+                if side_key:
+                    res[side_key] = "HOLD"
+                for ak in ("approved", "allow", "can_trade"):
+                    if ak in res:
+                        res[ak] = False
+                print(f"[VIBE-EDGE VETO] {ev['reason']}")
+                return res
+        try:
+            entry = float(res.get("entry") or res.get("entry_price") or 0.0)
+            sl = float(res.get("sl") or res.get("stop_loss") or 0.0)
+            if entry > 0 and sl > 0 and abs(entry - sl) > 0.5:
+                sl_dist = abs(entry - sl) * float(ev["sl_scale"])
+                try:
+                    import config as _cfg
+                    min_sl, max_sl = float(getattr(_cfg, "MIN_SL_USD", 4.5)), float(getattr(_cfg, "MAX_SL_USD", 8.2))
+                except Exception:
+                    min_sl, max_sl = 4.5, 8.2
+                scaled_sl = max(min_sl, min(max_sl, sl_dist))
+                sign = 1.0 if ("BUY" in side or "LONG" in side) else -1.0
+                res["sl" if "sl" in res else "stop_loss"] = round(entry - sign * scaled_sl, 2)
+                tp_scale = float(ev["tp_scale"])
+                for tk, min_rr in (("tp1", 0.75), ("tp2", 1.35), ("tp3", 2.10)):
+                    if tk in res and isinstance(res[tk], (int, float)) and float(res[tk]) > 0:
+                        opt_d = max(abs(float(res[tk]) - entry) * tp_scale, scaled_sl * min_rr)
+                        res[tk] = round(entry + sign * opt_d, 2)
+        except Exception:
+            pass
+        if ev["conf_delta"] != 0.0:
+            print(f"[VIBE-EDGE {ev['conf_delta']:+.1f}%] {ev['reason']}")
+        return res
+    wrapped = []
+    for name in ("deliberate", "evaluate", "decide", "analyze", "consult", "vote", "run_council", "get_decision", "evaluate_signal"):
+        fn = getattr(cls, name, None)
+        if callable(fn) and not getattr(fn, "_vibe_edge_wrapped", False):
+            def _mk(orig):
+                @functools.wraps(orig)
+                def _w(*args, **kwargs):
+                    res = orig(*args, **kwargs)
+                    try:
+                        m1, m5 = _extract_m1_m5(args, kwargs)
+                        return _apply_vibe_result(res, m1, m5)
+                    except Exception as _ex:
+                        print(f"[VIBE-EDGE] safe fallback: {_ex}")
+                        return res
+                _w._vibe_edge_wrapped = True
+                return _w
+            setattr(cls, name, _mk(fn))
+            wrapped.append(name)
+    if wrapped:
+        print(f"[VIBE-EDGE] Active on SupremeCouncil16.{', '.join(wrapped)}")
+
+try:
+    _install_vibe_gold_edge()
+except Exception as _vge_err:
+    print(f"[VIBE-EDGE] init warning: {_vge_err}")
