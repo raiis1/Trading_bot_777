@@ -1612,3 +1612,12 @@ def _v47_install_council_quant():
 
 
 _v47_install_council_quant()
+
+# === APEX_EXPERT_17_AI_JUDGE_START ===
+try:
+    import ai_candle_judge as _apex_ai17
+    if "SupremeCouncil16" in globals():
+        _apex_ai17.install_expert_17(SupremeCouncil16)
+except Exception:
+    pass
+# === APEX_EXPERT_17_AI_JUDGE_END ===
