@@ -19,6 +19,41 @@ _STARTED = False
 _LOCK = threading.Lock()
 _LIBC = None
 
+# APEX_SINGLE_INSTANCE_LOCK_V1
+import errno
+import fcntl
+import sys
+
+_INSTANCE_LOCKS = {}
+
+
+def enforce_single_instance(proc_tag: str) -> None:
+    expected = {"main": "main.py", "relay": "tg_relay_bot.py"}.get(proc_tag)
+    if not expected:
+        return
+    running_script = os.path.basename(sys.argv[0] or "")
+    if running_script != expected:
+        return
+    if proc_tag in _INSTANCE_LOCKS:
+        return
+    lock_dir = BASE / "data"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f".lock_{proc_tag}.pid"
+    fp = open(lock_path, "a+")
+    try:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in (errno.EAGAIN, errno.EACCES):
+            print(f"[APEX-LOCK] Duplicate {expected} detected — exiting immediately.", flush=True)
+            os._exit(0)
+        raise
+    fp.seek(0)
+    fp.truncate()
+    fp.write(f"{os.getpid()}\n")
+    fp.flush()
+    _INSTANCE_LOCKS[proc_tag] = fp
+
+
 
 def _malloc_trim() -> None:
     global _LIBC
@@ -77,6 +112,7 @@ def run_diet_cycle(proc_tag: str = "bot") -> None:
 
 
 def start_ram_diet(proc_tag: str = "bot") -> None:
+    enforce_single_instance(proc_tag)
     global _STARTED
     with _LOCK:
         if _STARTED:
