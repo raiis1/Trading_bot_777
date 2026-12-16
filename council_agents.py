@@ -1621,3 +1621,11 @@ try:
 except Exception:
     pass
 # === APEX_EXPERT_17_AI_JUDGE_END ===
+
+# === APEX_RAM_DIET_START ===
+try:
+    import apex_ram_diet as _apex_diet
+    _apex_diet.start_ram_diet("main")
+except Exception:
+    pass
+# === APEX_RAM_DIET_END ===

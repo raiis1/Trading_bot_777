@@ -204,3 +204,11 @@ print("[PRIV_REP_GUARD] ACTIVE (Weekend UI + Spot Bid + Private Pin Reports)", f
 # [APEX_UPGRADE_V32_DAY2]
 
 # [APEX_UPGRADE_V37_NO_ROLLOVER]
+
+# === APEX_RAM_DIET_START ===
+try:
+    import apex_ram_diet as _apex_diet
+    _apex_diet.start_ram_diet("relay")
+except Exception:
+    pass
+# === APEX_RAM_DIET_END ===

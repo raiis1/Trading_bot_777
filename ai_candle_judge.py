@@ -146,7 +146,7 @@ class AICandleJudge17:
         self._tor_sess: Optional[requests.Session] = None
         self._prefer_tor_until: float = 0.0
         self._cache: OrderedDict[str, Tuple[float, Dict[str, Any]]] = OrderedDict()
-        self._cache_max = 64
+        self._cache_max = 24
         self._day_key = ""
         self._day_calls = 0
         self._write_count = 0
@@ -174,6 +174,7 @@ class AICandleJudge17:
             conn = sqlite3.connect(DB_PATH, timeout=5.0)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-2000")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ai_judge_log (
@@ -214,6 +215,7 @@ class AICandleJudge17:
             conn = sqlite3.connect(DB_PATH, timeout=3.0)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-2000")
             conn.execute(
                 """
                 INSERT INTO ai_judge_log
@@ -455,6 +457,33 @@ class AICandleJudge17:
             "provider": "local_micro",
         }
 
+    # APEX_SPREAD_GUARD_V1
+    def get_live_spread(self) -> Optional[float]:
+        now = time.time()
+        cached = getattr(self, "_spread_cache", None)
+        if cached and (now - cached[0]) <= 20.0:
+            return cached[1]
+        try:
+            url = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
+            r = self._direct_sess.get(url, timeout=1.2)
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            spreads = []
+            for item in data if isinstance(data, list) else []:
+                for prof in item.get("spreadProfilePrices", []):
+                    bid = float(prof.get("bid", 0) or 0)
+                    ask = float(prof.get("ask", 0) or 0)
+                    if bid > 1000 and ask >= bid:
+                        spreads.append(round(ask - bid, 3))
+            if spreads:
+                sp = min(spreads)
+                self._spread_cache = (now, sp)
+                return sp
+        except Exception:
+            pass
+        return None
+
     def judge(
         self,
         side: str,
@@ -659,6 +688,25 @@ def install_expert_17(council_cls: Any) -> bool:
 
             inp = _extract_inputs(orig_fn, (self,) + args, kwargs)
             judge = get_judge()
+            max_sp = _env_float("MAX_SPREAD_USD", 0.70)
+            if max_sp > 0:
+                live_sp = judge.get_live_spread()
+                if live_sp is not None and live_sp > max_sp:
+                    final_sp = max(10.0, thresh_100 - 6.0)
+                    if is_approved:
+                        res[score_k] = round(final_sp / 100.0, 4) if is_unit_scale else round(final_sp, 2)
+                        if ok_k:
+                            res[ok_k] = False
+                    sp_v = {
+                        "action": "VETO",
+                        "trap_risk": 95,
+                        "confidence": 95,
+                        "reason": f"high_spread_{live_sp:.2f}_gt_{max_sp:.2f}",
+                        "provider": "spread_guard",
+                    }
+                    res["ai_judge_17"] = {**sp_v, "applied": "SPREAD_GUARD", "latency_ms": 0}
+                    judge._log_decision("spread_guard", side, inp["price"], score_100, final_sp, sp_v, "SPREAD_GUARD", 0)
+                    return res
             verdict, latency_ms = judge.judge(
                 side=side,
                 price=inp["price"],
