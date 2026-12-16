@@ -261,6 +261,21 @@ def build_4h_pulse_text() -> str:
     sp = float(lt.get("spread_usd") or 0.0)
     lat = float(lt.get("latency_ms") or 0.0)
     wd_r = int(wd.get("restarts") or 0)
+    v47_intel_line = ""
+    try:
+        if DNA_DB.exists():
+            with _conn(DNA_DB) as c:
+                tbls47 = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                r_pr = c.execute("SELECT v FROM brain_meta WHERE k='proven_genomes'").fetchone()
+                n_pr = len(json.loads(r_pr[0])) if r_pr else 0
+                cf_str = ""
+                if "rejected_trades" in tbls47:
+                    rt, rw = c.execute("SELECT COUNT(*), COALESCE(SUM(would_have_won),0) FROM rejected_trades WHERE evaluated=1").fetchone()
+                    if int(rt or 0) > 0:
+                        cf_str = f" • رفض فائت: <code>{round(100.0*int(rw)/int(rt))}%</code> ({int(rt)})"
+                v47_intel_line = f"🧬 <b>ذكاء v47:</b> جينات مثبتة <code>{n_pr}</code>{cf_str}\n"
+    except Exception:
+        v47_intel_line = ""
     wr = round(100.0 * day_w / max(day_w + day_l, 1), 1)
     dd_lbl = "🛡️ وضع حماية" if daily_r_pol <= -3.5 else "🟢 طبيعي"
 
@@ -272,6 +287,7 @@ def build_4h_pulse_text() -> str:
         f"• الصافي: <code>{day_pips:+.0f} نقطة</code> (<code>{day_r:+.2f}R</code>) • الحارس: {dd_lbl}\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"🧠 <b>الذكاء والتعلّم:</b> الجيل <code>#{gen_num}</code> • الدروس <code>{lessons_cnt}</code>\n"
+        f"{v47_intel_line}"
         f"🚫 <b>رفض آخر 4 ساعات:</b> <code>{rej_4h}</code> (أبرز سبب: <code>{html.escape(top_rej)}</code>)\n"
         f"📡 <b>السبريد:</b> <code>${sp:.2f}</code> ({lat:.0f}ms) • 💾 <b>الرام:</b> <code>{_ram_summary()}</code>\n"
         f"🐕 <b>Watchdog:</b> 🟢 شغّال (إنقاذات: <code>{wd_r}</code>)"

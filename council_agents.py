@@ -1491,3 +1491,124 @@ def _v45_install_consensus_guard():
     SupremeCouncil16._v45_cons_patched = True
 
 _v45_install_consensus_guard()
+
+# [APEX_V47_QUANT_BOOST]
+def _v47_wilder_rsi_c(c: np.ndarray, period: int = 7) -> np.ndarray:
+    n = len(c)
+    if n < period + 1:
+        return np.full(n, 50.0, dtype=np.float64)
+    d = np.diff(c)
+    g = np.where(d > 0, d, 0.0)
+    l = np.where(d < 0, -d, 0.0)
+    ag = np.zeros(n, dtype=np.float64)
+    al = np.zeros(n, dtype=np.float64)
+    ag[period] = float(np.mean(g[:period]))
+    al[period] = float(np.mean(l[:period]))
+    for i in range(period + 1, n):
+        ag[i] = (ag[i - 1] * (period - 1) + g[i - 1]) / period
+        al[i] = (al[i - 1] * (period - 1) + l[i - 1]) / period
+    rs = ag / np.maximum(al, 1e-9)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    rsi[:period] = 50.0
+    return rsi
+
+
+def _v47_wilder_atr_c(h: np.ndarray, l: np.ndarray, c: np.ndarray, period: int = 14) -> np.ndarray:
+    n = len(c)
+    if n < period + 1:
+        return np.full(n, 0.35, dtype=np.float64)
+    pc = np.empty(n, dtype=np.float64)
+    pc[0] = c[0]
+    pc[1:] = c[:-1]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    out = np.zeros(n, dtype=np.float64)
+    out[period] = float(np.mean(tr[1:period + 1]))
+    for i in range(period + 1, n):
+        out[i] = (out[i - 1] * (period - 1) + tr[i]) / period
+    out[:period] = out[period] if period < n else 0.35
+    return out
+
+
+_rsi_series = _v47_wilder_rsi_c
+_atr = _v47_wilder_atr_c
+
+
+def _v47_install_council_quant():
+    if getattr(SupremeCouncil16, "_v47_quant_patched", False):
+        return
+
+    # 1) Clean Candle-Clarity Boost (+1.5%) when 1m & 5m strong bodies align with consensus
+    if hasattr(SupremeCouncil16, "deliberate"):
+        _orig_d47 = SupremeCouncil16.deliberate
+        def _v47_delib(self, m1, m5, *args, **kwargs):
+            res = _orig_d47(self, m1, m5, *args, **kwargs)
+            try:
+                if isinstance(res, dict) and (not res.get("veto")) and res.get("side") in ("BUY", "SELL"):
+                    ag = float(res.get("agree_pct") or 0.0)
+                    if ag >= 58.0 and m1 is not None and m5 is not None:
+                        sgn = 1.0 if res["side"] == "BUY" else -1.0
+                        b1 = float(m1["close"][-1] - m1["open"][-1])
+                        r1 = max(float(m1["high"][-1] - m1["low"][-1]), 0.15)
+                        b5 = float(m5["close"][-1] - m5["open"][-1])
+                        r5 = max(float(m5["high"][-1] - m5["low"][-1]), 0.25)
+                        if (b1 * sgn) / r1 >= 0.55 and (b5 * sgn) / r5 >= 0.45:
+                            res["agree_pct"] = round(min(99.5, ag + 1.5), 1)
+                            if isinstance(res.get("summary_lines"), list):
+                                res["summary_lines"] = ["⚡ وضوح زخم شمعتي 1m+5m (+1.5%)"] + res["summary_lines"]
+            except Exception:
+                pass
+            return res
+        SupremeCouncil16.deliberate = _v47_delib
+
+    # 2) Volatility-Adaptive SL/TP & Spread-Aware Buffer in vote_trade_levels
+    if hasattr(SupremeCouncil16, "vote_trade_levels"):
+        _orig_vl47 = SupremeCouncil16.vote_trade_levels
+        def _v47_vote_levels(self, side, px, eff_atr, genome_sl, genome_tp, council, *args, **kwargs):
+            lvls = _orig_vl47(self, side, px, eff_atr, genome_sl, genome_tp, council, *args, **kwargs)
+            try:
+                if not isinstance(lvls, dict) or side not in ("BUY", "SELL"):
+                    return lvls
+                sgn = 1.0 if side == "BUY" else -1.0
+                entry = float(lvls["entry"])
+                sld = abs(entry - float(lvls["sl"]))
+                tp1_d = abs(float(lvls["tp1"]) - entry)
+                tp2_d = abs(float(lvls["tp2"]) - entry)
+                tp3_d = abs(float(lvls["tp3"]) - entry)
+                red = abs(entry - float(lvls["reentry"]))
+
+                min_sl = float(os.getenv("MIN_SL_USD", "4.5"))
+                max_sl = float(os.getenv("MAX_SL_USD", "8.2"))
+                exp_r = float(((council or {}).get("reports") or {}).get("volatility", {}).get("exp_ratio", 1.0))
+                sp_buf = min(0.45, max(0.0, float((council or {}).get("live_spread") or 0.0) * 0.5))
+
+                if exp_r >= 1.35:
+                    sld = float(np.clip(sld * 1.08 + sp_buf, min_sl, max_sl))
+                    tp1_d = max(tp1_d + sp_buf, 4.0)
+                    tp2_d = max(tp2_d * 1.10, tp1_d + 3.0)
+                    tp3_d = max(tp3_d * 1.10, tp2_d + 3.8)
+                elif exp_r <= 0.85:
+                    sld = float(np.clip(sld + sp_buf * 0.5, min_sl, max_sl))
+                    tp1_d = max(tp1_d * 0.92 + sp_buf, 3.8)
+                    tp2_d = max(tp2_d, tp1_d + 2.8)
+                    tp3_d = max(tp3_d, tp2_d + 3.5)
+                else:
+                    sld = float(np.clip(sld + sp_buf * 0.5, min_sl, max_sl))
+                    tp1_d = max(tp1_d + sp_buf * 0.5, 4.0)
+                    tp2_d = max(tp2_d, tp1_d + 3.0)
+                    tp3_d = max(tp3_d, tp2_d + 3.8)
+
+                red = float(np.clip(red, 2.0, sld * 0.58))
+                lvls["sl"] = round(entry - sgn * sld, 2)
+                lvls["reentry"] = round(entry - sgn * red, 2)
+                lvls["tp1"] = round(entry + sgn * tp1_d, 2)
+                lvls["tp2"] = round(entry + sgn * tp2_d, 2)
+                lvls["tp3"] = round(entry + sgn * tp3_d, 2)
+            except Exception:
+                pass
+            return lvls
+        SupremeCouncil16.vote_trade_levels = _v47_vote_levels
+
+    SupremeCouncil16._v47_quant_patched = True
+
+
+_v47_install_council_quant()

@@ -436,6 +436,496 @@ class ApexDNABrain:
 
 # [APEX_UPGRADE_V36_ELITE]
 
+# [APEX_V47_QUANTUM_TITAN]
+import collections as _v47_col
+import math as _v47_math
+import time as _v47_time
+from datetime import timedelta as _v47_td
+
+
+def _v47_wilder_rsi(c: np.ndarray, period: int = 7) -> np.ndarray:
+    n = len(c)
+    if n < period + 1:
+        return np.full(n, 50.0, dtype=np.float64)
+    d = np.diff(c)
+    g = np.where(d > 0, d, 0.0)
+    l = np.where(d < 0, -d, 0.0)
+    ag = np.zeros(n, dtype=np.float64)
+    al = np.zeros(n, dtype=np.float64)
+    ag[period] = float(np.mean(g[:period]))
+    al[period] = float(np.mean(l[:period]))
+    for i in range(period + 1, n):
+        ag[i] = (ag[i - 1] * (period - 1) + g[i - 1]) / period
+        al[i] = (al[i - 1] * (period - 1) + l[i - 1]) / period
+    rs = ag / np.maximum(al, 1e-9)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    rsi[:period] = 50.0
+    return rsi
+
+
+def _v47_wilder_atr(h: np.ndarray, l: np.ndarray, c: np.ndarray, period: int = 14) -> np.ndarray:
+    n = len(c)
+    if n < period + 1:
+        return np.full(n, 0.35, dtype=np.float64)
+    pc = np.empty(n, dtype=np.float64)
+    pc[0] = c[0]
+    pc[1:] = c[:-1]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    out = np.zeros(n, dtype=np.float64)
+    out[period] = float(np.mean(tr[1:period + 1]))
+    for i in range(period + 1, n):
+        out[i] = (out[i - 1] * (period - 1) + tr[i]) / period
+    out[:period] = out[period] if period < n else 0.35
+    return out
+
+
+_rsi = _v47_wilder_rsi
+_atr = _v47_wilder_atr
+
+
+def _v47_wilson_low(wins: int, trades: int, z: float = 1.96) -> float:
+    if trades <= 0:
+        return 0.0
+    p = float(wins) / float(trades)
+    n = float(trades)
+    denom = 1.0 + (z * z) / n
+    center = (p + (z * z) / (2.0 * n)) / denom
+    margin = z * _v47_math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * n)) / n) / denom
+    return max(0.0, center - margin)
+
+
+def calculate_kelly_fraction(genome: StrategyGenome, max_fraction: float = 0.018) -> float:
+    if genome is None or int(getattr(genome, "trades", 0)) < 30:
+        return 0.008
+    p = max(0.01, min(0.99, genome.win_rate() / 100.0))
+    avg_r = float(genome.expectancy())
+    if avg_r <= 0.0:
+        return 0.005
+    b = (avg_r + (1.0 - p)) / p
+    if b <= 0.0:
+        return 0.005
+    kelly = (p * b - (1.0 - p)) / b
+    return round(max(0.005, min(kelly * 0.25, max_fraction)), 4)
+
+
+class DriftDetector:
+    """ADWIN-like statistical concept drift detector on live trade R-multiples."""
+
+    def __init__(self, window_size: int = 50, delta: float = 0.002, min_gap_trades: int = 15) -> None:
+        self.window = _v47_col.deque(maxlen=window_size)
+        self.window_size = window_size
+        self.delta = float(delta)
+        self.min_gap_trades = int(min_gap_trades)
+        self._since_last_drift = min_gap_trades
+        self.drift_count = 0
+
+    def update(self, r_multiple: float) -> bool:
+        self.window.append(float(r_multiple))
+        self._since_last_drift += 1
+        if len(self.window) < 30 or self._since_last_drift < self.min_gap_trades:
+            return False
+        arr = np.array(self.window, dtype=np.float64)
+        n = len(arr)
+        log_term = _v47_math.log(2.0 / self.delta)
+        for split in range(10, n - 10):
+            left, right = arr[:split], arr[split:]
+            nl, nr = len(left), len(right)
+            pooled_var = max((float(left.var()) * nl + float(right.var()) * nr) / n, 1e-4)
+            eps = _v47_math.sqrt(2.0 * pooled_var * (1.0 / nl + 1.0 / nr) * log_term)
+            if abs(float(left.mean()) - float(right.mean())) > eps:
+                self.window = _v47_col.deque(right.tolist(), maxlen=self.window_size)
+                self._since_last_drift = 0
+                self.drift_count += 1
+                return True
+        return False
+
+
+class ShadowArena:
+    """Zero-extra-API Shadow Outcome evaluator & proven-genome promoter (SQLite WAL, bounded 500 rows)."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._last_reg: Dict[str, float] = {}
+        self._init_db()
+
+    def _conn(self) -> sqlite3.Connection:
+        c = sqlite3.connect(str(self.db_path), timeout=8)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
+        return c
+
+    def _init_db(self) -> None:
+        with self._conn() as c:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS shadow_outcomes ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, genome_id TEXT, entry_price REAL, "
+                "risk_usd REAL, side TEXT, regime TEXT, ts_generated REAL, "
+                "ts_evaluated REAL DEFAULT 0, target_check_ts REAL, "
+                "price_at_target REAL DEFAULT 0, hypothetical_r REAL DEFAULT 0, "
+                "would_have_won INTEGER DEFAULT 0, evaluated INTEGER DEFAULT 0)"
+            )
+            c.commit()
+
+    def register_shadow(self, plan: Dict[str, Any], check_after_sec: int = 1800) -> bool:
+        gid = str(plan.get("strategy_id") or "")
+        entry = float(plan.get("entry") or 0.0)
+        sl = float(plan.get("sl") or 0.0)
+        side = str(plan.get("side") or "").upper()
+        if (not gid) or entry <= 0.0 or side not in ("BUY", "SELL"):
+            return False
+        now = _v47_time.time()
+        if (now - self._last_reg.get(gid, 0.0)) < 900.0:
+            return False
+        self._last_reg[gid] = now
+        if len(self._last_reg) > 120:
+            self._last_reg.clear()
+        risk = max(abs(entry - sl), 4.0)
+        try:
+            with self._conn() as c:
+                c.execute(
+                    "INSERT INTO shadow_outcomes (genome_id, entry_price, risk_usd, side, regime, ts_generated, target_check_ts) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (gid, entry, risk, side, str(plan.get("regime") or ""), now, now + float(check_after_sec)),
+                )
+                c.commit()
+            return True
+        except Exception:
+            return False
+
+    def evaluate_pending(self, cur_price: float) -> int:
+        px = float(cur_price or 0.0)
+        if px <= 1000.0:
+            return 0
+        now = _v47_time.time()
+        n_done = 0
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    "SELECT id, entry_price, risk_usd, side FROM shadow_outcomes WHERE evaluated=0 AND target_check_ts<=? LIMIT 60",
+                    (now,),
+                ).fetchall()
+                for rid, ep, rk, sd in rows:
+                    diff = (px - float(ep)) if sd == "BUY" else (float(ep) - px)
+                    hr = round(diff / max(float(rk), 1.0), 3)
+                    won = 1 if hr > 0.08 else 0
+                    c.execute(
+                        "UPDATE shadow_outcomes SET ts_evaluated=?, price_at_target=?, hypothetical_r=?, would_have_won=?, evaluated=1 WHERE id=?",
+                        (now, round(px, 2), hr, won, rid),
+                    )
+                    n_done += 1
+                if n_done > 0:
+                    c.execute(
+                        "DELETE FROM shadow_outcomes WHERE id NOT IN "
+                        "(SELECT id FROM shadow_outcomes ORDER BY id DESC LIMIT 500)"
+                    )
+                    c.commit()
+        except Exception:
+            pass
+        return n_done
+
+    def promote_best(self, brain: "ApexDNABrain", min_shadow_trades: int = 15, min_win_rate: float = 0.55) -> List[str]:
+        promoted = []
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    "SELECT genome_id, COUNT(*), SUM(would_have_won), AVG(hypothetical_r) "
+                    "FROM shadow_outcomes WHERE evaluated=1 GROUP BY genome_id HAVING COUNT(*)>=?",
+                    (int(min_shadow_trades),),
+                ).fetchall()
+            for gid, cnt, wins, avg_r in rows:
+                wr = float(wins or 0) / max(int(cnt), 1)
+                if wr >= min_win_rate and float(avg_r or 0.0) > 0.0:
+                    brain.mark_as_proven(str(gid))
+                    promoted.append(str(gid))
+        except Exception:
+            pass
+        return promoted
+
+
+def _v47_patch_brain_classes() -> None:
+    if getattr(ApexDNABrain, "_v47_patched", False):
+        return
+
+    # 1) StrategyGenome: backward-compatible in_use + Thompson exploration decay
+    _orig_from_dict = StrategyGenome.from_dict
+    def _v47_from_dict(cls, d: Dict[str, Any]) -> StrategyGenome:
+        data = dict(d)
+        data.setdefault("arabic_name", "")
+        data.setdefault("session_r", {})
+        data.pop("in_use", None)
+        valid_keys = set(cls.__dataclass_fields__.keys())
+        clean = {k: v for k, v in data.items() if k in valid_keys}
+        g = cls(**clean)
+        g.in_use = False
+        return g
+    StrategyGenome.from_dict = classmethod(_v47_from_dict)
+
+    def _v47_to_dict(self) -> Dict[str, Any]:
+        d = self.__dict__.copy()
+        d.pop("in_use", None)
+        return d
+    StrategyGenome.to_dict = _v47_to_dict
+
+    def _v47_thompson_sample(self, rng: np.random.Generator, decay: float = 0.995) -> float:
+        if self.trades > 30 and decay < 1.0:
+            self.alpha = round(max(self.alpha * decay, 2.0), 4)
+            self.beta = round(max(self.beta * decay, 2.0), 4)
+        return float(rng.beta(max(self.alpha, 0.5), max(self.beta, 0.5)))
+    StrategyGenome.thompson_sample = _v47_thompson_sample
+
+    # 2) ApexDNABrain: batch save + Wilson fitness + smart evolution + in_use protection + Kelly + counterfactuals
+    def _v47_save_genomes_batch(self, genomes: List[StrategyGenome]) -> None:
+        if not genomes:
+            return
+        with self._conn() as c:
+            c.executemany(
+                "INSERT OR REPLACE INTO genomes VALUES (?,?,?)",
+                [(g.genome_id, g.regime, json.dumps(g.to_dict(), ensure_ascii=False)) for g in genomes],
+            )
+            c.commit()
+    ApexDNABrain._save_genomes_batch = _v47_save_genomes_batch
+
+    def _v47_load_state(self) -> None:
+        to_save = []
+        with self._conn() as c:
+            for _, _, pl in c.execute("SELECT genome_id, regime, payload FROM genomes").fetchall():
+                g = StrategyGenome.from_dict(json.loads(pl))
+                if not g.arabic_name:
+                    g.arabic_name = self._make_arabic_name(g.logic_type, g.generation)
+                    to_save.append(g)
+                self.genomes[g.genome_id] = g
+            for k, v in c.execute("SELECT k, v FROM brain_meta").fetchall():
+                try:
+                    self.meta[k] = json.loads(v)
+                except Exception:
+                    self.meta[k] = v
+            for out, vj in c.execute("SELECT outcome, vec_json FROM experience_memory ORDER BY id DESC LIMIT 300").fetchall():
+                vec = np.array(json.loads(vj), dtype=np.float64)
+                if out == "WIN":
+                    self.win_memory.append(vec)
+                elif out == "LOSS":
+                    self.loss_memory.append(vec)
+        if to_save:
+            self._save_genomes_batch(to_save)
+    ApexDNABrain._load_state = _v47_load_state
+
+    def _v47_auto_cons(self, today_trades: int, target_min: int, target_max: int) -> float:
+        now = datetime.now(timezone.utc)
+        utc_hr = max(now.hour + now.minute / 60.0, 0.5)
+        expected = 0.5 * (target_min + target_max) * (utc_hr / 24.0)
+        dyn = 65.0 - 1.5 * (expected - today_trades)
+        return round(float(np.clip(dyn, 60.0, 74.0)), 1)
+    ApexDNABrain.compute_auto_consensus_pct = _v47_auto_cons
+
+    def _v47_fitness(self, g: StrategyGenome) -> float:
+        if g.trades < 10:
+            return 0.50 * (g.alpha / max(g.alpha + g.beta, 1.0))
+        ci_low = _v47_wilson_low(g.wins, g.trades)
+        exp_norm = min(max(g.expectancy(), -1.5), 2.0) / 2.0
+        bayes = g.alpha / max(g.alpha + g.beta, 1.0)
+        tot_norm = min(max(g.total_r, -10.0), 20.0) / 20.0
+        pen = 0.05 * max(0, g.consec_losses - 2)
+        proven_bonus = 0.06 if g.genome_id in (self.meta.get("proven_genomes") or []) else 0.0
+        return (0.35 * ci_low + 0.30 * exp_norm + 0.20 * bayes + 0.15 * tot_norm) - pen + proven_bonus
+    ApexDNABrain._fitness = _v47_fitness
+
+    def _v47_should_evolve(self, g: StrategyGenome) -> bool:
+        if g is None:
+            return False
+        if int(getattr(g, "consec_losses", 0)) >= 4:
+            return True
+        if int(getattr(g, "trades", 0)) >= 30 and _v47_wilson_low(g.wins, g.trades) < 0.45:
+            return True
+        return False
+    ApexDNABrain.should_evolve = _v47_should_evolve
+
+    def _v47_is_proven(self, g: StrategyGenome, min_trades: int = 30) -> bool:
+        return bool(g is not None and g.trades >= min_trades and _v47_wilson_low(g.wins, g.trades) > 0.50)
+    ApexDNABrain.is_statistically_proven = _v47_is_proven
+
+    def _v47_mark_proven(self, genome_id: str) -> None:
+        if genome_id not in self.genomes:
+            return
+        lst = list(self.meta.get("proven_genomes") or [])
+        if genome_id not in lst:
+            lst = (lst + [genome_id])[-40:]
+            self.meta["proven_genomes"] = lst
+            self._save_meta()
+    ApexDNABrain.mark_as_proven = _v47_mark_proven
+
+    def _v47_set_in_use(self, genome_id: str, flag: bool) -> None:
+        g = self.genomes.get(str(genome_id or ""))
+        if g is not None:
+            g.in_use = bool(flag)
+    ApexDNABrain.set_genome_in_use = _v47_set_in_use
+
+    _orig_build_plan = ApexDNABrain.build_plan
+    @staticmethod
+    def _v47_build_plan(g, side, conf, px, eff_atr, regime, x, council_obj, council_res):
+        c_safe = dict(council_res or {})
+        c_safe["agree_pct"] = max(0.0, min(100.0, float(c_safe.get("agree_pct", 68.0))))
+        plan = _orig_build_plan(g, side, conf, px, eff_atr, regime, x, council_obj, c_safe)
+        kelly_pct = round(calculate_kelly_fraction(g) * 100.0, 2)
+        plan["kelly_pct"] = kelly_pct
+        if getattr(g, "trades", 0) >= 30:
+            base_r = float(plan.get("risk_pct", 1.0))
+            plan["risk_pct"] = round(float(np.clip(0.5 * base_r + 0.5 * kelly_pct, 0.5, 1.8)), 2)
+        return plan
+    ApexDNABrain.build_plan = _v47_build_plan
+
+    def _v47_evolve_regime(self, regime: str) -> Optional[StrategyGenome]:
+        pool = [g for g in self.genomes.values() if g.regime == regime]
+        if len(pool) < 3:
+            self._ensure_population()
+            return None
+        pool.sort(key=self._fitness, reverse=True)
+        p1, p2 = pool[0], pool[1]
+        mature = [g for g in pool[2:] if g.trades >= 2]
+        cands = mature if mature else pool[2:]
+        worst = cands[-1]
+        if getattr(worst, "in_use", False):
+            if "[deprecated]" not in (worst.origin or ""):
+                worst.origin = (worst.origin or "") + " [deprecated]"
+                self._save_genome(worst)
+            alt_found = None
+            for alt in reversed(cands[:-1]):
+                if not getattr(alt, "in_use", False):
+                    alt_found = alt
+                    break
+            if alt_found is None:
+                return None
+            worst = alt_found
+        ng = int(self.meta.get("generation", 1)) + 1
+        self.meta["generation"] = ng
+        self.meta["invented_count"] = int(self.meta.get("invented_count", 0)) + 1
+        pick = self.rng.random(N_FEATURES) < 0.62
+        cw = np.where(pick, p1.weights, p2.weights)
+        cm = np.where(pick, p1.mask, p2.mask)
+        if len(self.win_memory) >= 2 and len(self.loss_memory) >= 2:
+            cd = np.mean(self.win_memory[-40:], axis=0) - np.mean(self.loss_memory[-40:], axis=0)
+            nm = float(np.linalg.norm(cd))
+            if nm > 1e-6:
+                cw = cw + 0.32 * (cd / nm)
+        cw = np.clip(cw + self.rng.normal(0.0, 0.18, size=N_FEATURES), -2.5, 2.5)
+        cm[self.rng.choice(N_FEATURES, size=2, replace=False)] ^= 1
+        if int(np.sum(cm)) < 6:
+            cm[self.rng.choice(N_FEATURES, size=6, replace=False)] = 1
+        lt = p1.logic_type if self.rng.random() > 0.25 else str(self.rng.choice(LOGIC_TYPES))
+        sl = round(float(np.clip(0.5 * (p1.sl_atr + p2.sl_atr) + self.rng.normal(0, 0.08), 0.85, 1.40)), 2)
+        t1 = round(float(np.clip(0.5 * (p1.tp1_rr + p2.tp1_rr) + self.rng.normal(0, 0.06), 0.80, 1.20)), 2)
+        t2 = round(float(np.clip(t1 + self.rng.uniform(0.50, 0.80), t1 + 0.40, 2.2)), 2)
+        t3 = round(float(np.clip(t2 + self.rng.uniform(0.60, 0.95), t2 + 0.50, 3.0)), 2)
+        re_r = round(float(np.clip(0.5 * (p1.reentry_atr + p2.reentry_atr) + self.rng.normal(0, 0.04), 0.40, 0.58)), 2)
+        ch = StrategyGenome(
+            f"APX47_{regime[:2]}G{ng}_{uuid.uuid4().hex[:5].upper()}",
+            regime, lt, ng, np.round(cw, 4).tolist(), cm.astype(int).tolist(),
+            sl, t1, t2, t3, re_r,
+            origin=f"تطور({p1.display_name()} × {p2.display_name()})",
+            arabic_name=self._make_arabic_name(lt, ng),
+        )
+        ch.in_use = False
+        self._delete_genome(worst.genome_id)
+        self.genomes[ch.genome_id] = ch
+        self._save_genome(ch)
+        return ch
+    ApexDNABrain.evolve_regime = _v47_evolve_regime
+
+    _orig_rec = ApexDNABrain.record_outcome
+    def _v47_record_outcome(
+        self, genome_id: str, side: str, regime: str, pnl_r: float, feature_vec: List[float],
+        is_live: bool = True, is_training: bool = False, evolve_every: int = 15, learn_rate: float = 0.14
+    ) -> Dict[str, Any]:
+        g = self.genomes.get(genome_id)
+        eff_every = max(int(evolve_every), 12)
+        # Temporarily suppress noisy 2-consec-loss trigger inside legacy method by delegating cleanly
+        res = _orig_rec(
+            self, genome_id, side, regime, pnl_r, feature_vec,
+            is_live=is_live, is_training=is_training, evolve_every=eff_every, learn_rate=learn_rate,
+        )
+        if g is not None and self.is_statistically_proven(g):
+            self.mark_as_proven(g.genome_id)
+        if (not res.get("evolved_id")) and g is not None and self.should_evolve(g):
+            ch = self.evolve_regime(regime)
+            if ch is not None:
+                self.meta["closes_since_evolve"] = 0
+                self._save_meta()
+                res["evolved_id"] = ch.genome_id
+                res["evolved_name"] = ch.display_name()
+                res["generation"] = int(self.meta.get("generation", 1))
+        return res
+    ApexDNABrain.record_outcome = _v47_record_outcome
+
+    def _v47_log_rejection(self, plan: Dict[str, Any], reason: str) -> None:
+        now = _v47_time.time()
+        if (now - getattr(self, "_v47_last_rej_ts", 0.0)) < 300.0:
+            return
+        self._v47_last_rej_ts = now
+        slim = {
+            "side": str(plan.get("side") or ""),
+            "entry": float(plan.get("entry") or 0.0),
+            "regime": str(plan.get("regime") or ""),
+            "agree_pct": float(plan.get("agree_pct") or 0.0),
+        }
+        if slim["side"] not in ("BUY", "SELL") or slim["entry"] <= 1000.0:
+            return
+        try:
+            with self._conn() as c:
+                c.execute(
+                    "CREATE TABLE IF NOT EXISTS rejected_trades ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, plan_json TEXT, reason TEXT, ts TEXT, "
+                    "price REAL, regime TEXT, evaluated INTEGER DEFAULT 0, would_have_won INTEGER DEFAULT 0)"
+                )
+                c.execute(
+                    "INSERT INTO rejected_trades (plan_json, reason, ts, price, regime) VALUES (?,?,?,?,?)",
+                    (json.dumps(slim), str(reason)[:80], datetime.now(timezone.utc).isoformat(), slim["entry"], slim["regime"]),
+                )
+                c.commit()
+        except Exception:
+            pass
+    ApexDNABrain.log_rejection = _v47_log_rejection
+
+    def _v47_eval_rejections(self, cur_price: float, minutes_later: int = 25) -> int:
+        px = float(cur_price or 0.0)
+        if px <= 1000.0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - _v47_td(minutes=int(minutes_later))).isoformat()
+        n_done = 0
+        try:
+            with self._conn() as c:
+                c.execute(
+                    "CREATE TABLE IF NOT EXISTS rejected_trades ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, plan_json TEXT, reason TEXT, ts TEXT, "
+                    "price REAL, regime TEXT, evaluated INTEGER DEFAULT 0, would_have_won INTEGER DEFAULT 0)"
+                )
+                rows = c.execute(
+                    "SELECT id, plan_json FROM rejected_trades WHERE evaluated=0 AND ts<=? LIMIT 50",
+                    (cutoff,),
+                ).fetchall()
+                for rid, pj in rows:
+                    p = json.loads(pj)
+                    ep = float(p.get("entry") or 0.0)
+                    sd = str(p.get("side") or "")
+                    diff = (px - ep) if sd == "BUY" else (ep - px)
+                    won = 1 if diff >= 1.5 else 0
+                    c.execute("UPDATE rejected_trades SET evaluated=1, would_have_won=? WHERE id=?", (won, rid))
+                    n_done += 1
+                if n_done > 0:
+                    c.execute(
+                        "DELETE FROM rejected_trades WHERE id NOT IN "
+                        "(SELECT id FROM rejected_trades ORDER BY id DESC LIMIT 400)"
+                    )
+                    c.commit()
+        except Exception:
+            pass
+        return n_done
+    ApexDNABrain.evaluate_rejections = _v47_eval_rejections
+
+    ApexDNABrain._v47_patched = True
+
+
+_v47_patch_brain_classes()
+
 # [APEX_UPGRADE_V38_OMEGA]
 try:
     import apex_omega_core as _omega38_mod

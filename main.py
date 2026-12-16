@@ -18,7 +18,9 @@ from typing import Any, Dict, List, Optional
 import requests
 
 import config
-from apex_brain import ApexDNABrain, ar_regime, extract_features_and_regime
+import gc
+from apex_brain import ApexDNABrain, DriftDetector, ShadowArena, ar_regime, extract_features_and_regime
+from apex_journal import FeatureStore, TradeJournal  # [V47_MAIN_INTEGRATION]
 from council_agents import SupremeCouncil16
 from market_feed import MarketFeed
 
@@ -300,6 +302,9 @@ class TradeTracker:
         tot_usd = t["realized_usd"] + t["rem"] * mv_usd
         self.last_close_ts = time.time()
         self._log(t, price, "MANUAL_CLOSE", tot_r, 1)
+        brain.set_genome_in_use(t["strategy_id"], False)
+        if getattr(self, "trade_journal", None):
+            self.trade_journal.log_close(t["trade_uid"], tot_r, calc_pips(tot_usd), "MANUAL_CLOSE")
         li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot_r, t["feature_vec"], is_live=True)
         ci = council.learn_from_trade(
             t["side"], tot_r, "MANUAL_CLOSE", t["max_fav_r"], t["secured_be"], t["reentry_hit"],
@@ -565,7 +570,14 @@ class TradeTracker:
             if st:
                 self.last_close_ts = now
                 self._log(t, ex, st, tot_r, 2 if is_priv else 1)
+                brain.set_genome_in_use(t["strategy_id"], False)
+                if (not is_priv) and getattr(self, "trade_journal", None):
+                    self.trade_journal.log_close(t["trade_uid"], tot_r, calc_pips(tot_usd), st)
                 li = brain.record_outcome(t["strategy_id"], t["side"], t["regime"], tot_r, t["feature_vec"], is_live=not is_priv, is_training=is_priv, evolve_every=config.EVOLVE_EVERY_CLOSES, learn_rate=config.ONLINE_LEARN_RATE)
+                if (not is_priv) and getattr(self, "drift_detector", None) and self.drift_detector.update(tot_r):
+                    _dr = brain.force_learn_all_regimes()
+                    print(f"[V47_DRIFT] Concept drift detected -> evolved gen #{_dr.get('generation')}", flush=True)
+                    relay.emit({"type": "OMEGA_ALERT", "category": "evo_ai", "text": f"🌊 <b>كاشف تغيّر السوق (v47 Drift):</b>\n<blockquote>• تم رصد تحوّل إحصائي في سلوك الذهب وتفعيل إعادة تكيّف الجينات تلقائياً (جيل <code>#{_dr.get('generation')}</code>) ✅</blockquote>"})
                 ci = council.learn_from_trade(
                     t["side"], tot_r, st, t["max_fav_r"], t["secured_be"], t["reentry_hit"],
                     t["tp1_hit"], t["tp2_hit"], t.get("council_votes") or {}, t.get("hour_utc", 0), now - t["opened_at"], is_live=not is_priv,
@@ -682,6 +694,19 @@ def run_engine() -> None:
     if pace_key not in PACE_PRESETS: pace_key = "FAST"
     if cons_key not in CONSENSUS_LEVELS: cons_key = "AUTO"
 
+    trade_journal = TradeJournal()
+    feature_store = FeatureStore(config.DB_PATH)
+    drift_detector = DriftDetector()
+    shadow_arena = ShadowArena(config.DB_PATH)
+    tracker.trade_journal = trade_journal
+    tracker.drift_detector = drift_detector
+    for _lt in tracker.live_trades:
+        brain.set_genome_in_use(_lt.get('strategy_id', ''), True)
+    _unconf = trade_journal.recover_unconfirmed()
+    if _unconf:
+        print(f'[V47_JOURNAL] Recovered {len(_unconf)} unconfirmed entry(s) on boot.', flush=True)
+    _v47_last_5m = time.time()
+    _v47_last_60m = time.time()
     last_rep = ""
     last_vec, last_reg, last_px, last_atr = None, "MEAN_REVERT", 0.0, 5.5
     last_council: Optional[Dict[str, Any]] = None
@@ -784,7 +809,11 @@ def run_engine() -> None:
                     last_vec, last_reg, last_px, last_atr, thr, council, last_council,
                     min_consensus_pct=eff_cons_pct, loss_veto_sim=config.LOSS_VETO_SIMILARITY, quality_gate=quality_gate,
                 )
-                for sp in sh: tracker.open_shadow(sp)
+                for sp in sh:
+                    tracker.open_shadow(sp)
+                    shadow_arena.register_shadow(sp)
+                if dec is None and last_council.get('side') in ('BUY', 'SELL') and float(last_council.get('agree_pct') or 0.0) >= 50.0:
+                    brain.log_rejection({'side': last_council['side'], 'entry': last_px, 'regime': last_reg, 'agree_pct': last_council.get('agree_pct', 0.0)}, f'cons<{eff_cons_pct:.0f}%')
 
                 if auto_bg_train and len(tracker.training_trades) < 2 and sh:
                     cand = sh[0]
@@ -795,6 +824,10 @@ def run_engine() -> None:
                     idx = cnt + 1
                     dec["is_training"] = stealth_mode
                     t_open = tracker.open_live(dec, idx)
+                    brain.set_genome_in_use(dec.get('strategy_id', ''), True)
+                    feature_store.snapshot(t_open['trade_uid'], last_vec, last_reg)
+                    trade_journal.log_send(t_open['trade_uid'], dec)
+                    trade_journal.log_confirm(t_open['trade_uid'], 'LIVE_PAPER')
                     relay.emit({
                         "type": "SIGNAL_OPEN", "trade_uid": t_open["trade_uid"], "symbol": config.SYMBOL,
                         "is_training": stealth_mode, "daily_index": idx, "daily_cap": preset["max"],
@@ -832,6 +865,15 @@ def run_engine() -> None:
             break
         except Exception as e:
             print(f"[LOOP_ERR] {e} | " + " / ".join(traceback.format_exc().strip().splitlines()[-3:]), flush=True)
+        _now47 = time.time()
+        if last_px > 1000.0 and (_now47 - _v47_last_5m) >= 300.0:
+            _v47_last_5m = _now47
+            shadow_arena.evaluate_pending(last_px)
+            brain.evaluate_rejections(last_px, minutes_later=25)
+        if (_now47 - _v47_last_60m) >= 3600.0:
+            _v47_last_60m = _now47
+            shadow_arena.promote_best(brain)
+            gc.collect()
         time.sleep(config.SCAN_INTERVAL_SEC)
 
 

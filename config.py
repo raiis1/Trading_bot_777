@@ -36,7 +36,7 @@ MAX_HOLD_MINUTES = int(os.getenv("MAX_HOLD_MINUTES", "24"))
 
 # 16-Expert Council Consensus & Learning
 STRATEGIES_PER_REGIME = int(os.getenv("STRATEGIES_PER_REGIME", "6"))
-EVOLVE_EVERY_CLOSES = int(os.getenv("EVOLVE_EVERY_CLOSES", "3"))
+EVOLVE_EVERY_CLOSES = max(12, int(os.getenv("EVOLVE_EVERY_CLOSES", "15")))
 ONLINE_LEARN_RATE = float(os.getenv("ONLINE_LEARN_RATE", "0.14"))
 LOSS_VETO_SIMILARITY = float(os.getenv("LOSS_VETO_SIMILARITY", "0.94"))
 BASE_CONFIDENCE_THR = float(os.getenv("BASE_CONFIDENCE_THR", "0.13"))

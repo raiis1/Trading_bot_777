@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-APEX-DNA v45.0 — Complete Stage-Accurate Channel Cleaner, Per-Trade SQLite Dedup,
-Stop-Loss Visibility Toggle & Exact-Pips Developer DM Reports.
+APEX-DNA v47.0 — Stage-Accurate Channel Cleaner with Separated Booking (احجز 🔥🔥)
+& Securing (امن 🔥🔥) Messages, Independent Cooldowns & Exact-Pips Developer DM.
 """
 import html
 import pathlib
@@ -18,7 +18,7 @@ _LOCK = threading.RLock()
 _TLS = threading.local()
 _DM_DEDUP = {}
 _CH_SENT_ONCE = {}   # (slot, trade_key, kind) -> ts
-_CH_BOOK_CD = {}     # (slot, trade_key) -> ts
+_CH_STAGE_CD = {}    # (slot, trade_key, kind) -> ts
 
 
 def _conn() -> sqlite3.Connection:
@@ -111,16 +111,16 @@ def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
             for k in list(_CH_SENT_ONCE.keys()):
                 if _CH_SENT_ONCE[k] < cut:
                     del _CH_SENT_ONCE[k]
-        if len(_CH_BOOK_CD) > 300:
+        if len(_CH_STAGE_CD) > 400:
             cut2 = now - 3600.0
-            for k in list(_CH_BOOK_CD.keys()):
-                if _CH_BOOK_CD[k] < cut2:
-                    del _CH_BOOK_CD[k]
-        if kind == "BOOK":
-            bkey = (s, trade_key)
-            if bkey in _CH_BOOK_CD and (now - _CH_BOOK_CD[bkey]) < 180.0:
+            for k in list(_CH_STAGE_CD.keys()):
+                if _CH_STAGE_CD[k] < cut2:
+                    del _CH_STAGE_CD[k]
+        if kind in ("BOOK", "SECURE"):
+            cd_key = (s, trade_key, kind)
+            if cd_key in _CH_STAGE_CD and (now - _CH_STAGE_CD[cd_key]) < 180.0:
                 return False
-            _CH_BOOK_CD[bkey] = now
+            _CH_STAGE_CD[cd_key] = now
             return True
         okey = (s, trade_key, kind)
         if okey in _CH_SENT_ONCE and (now - _CH_SENT_ONCE[okey]) < 21600.0:
@@ -130,7 +130,6 @@ def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
 
 
 def _is_protected_message(t: str) -> bool:
-    # 1) Any multi-line signal card (Arabic-only or bilingual) with 3+ gold prices
     if t.count("\n") >= 2 and len(re.findall(r"[0-9]{4}\.[0-9]{1,2}", t)) >= 3:
         return True
     if any(k in t for k in ("صفقة تجريبية", "فحص صفقة", "اختبار النشر", "TEST SIGNAL", "(تجريبية)")):
@@ -142,7 +141,6 @@ def _is_protected_message(t: str) -> bool:
         or (("BUY" in t or "SELL" in t) and ("SL" in t or "TP" in t or "الدخول:" in t or "نقطة الدخول" in t))
     ):
         return True
-    # 2) Periodic / closing day reports
     if any(
         k in t
         for k in (
@@ -164,6 +162,14 @@ def _is_protected_message(t: str) -> bool:
 _SKIP_STAGES = {"REENTRY_VETOED"}
 _REENTRY_STAGES = {"REENTRY_FILLED", "REENTRY_ACTIVE", "REENTRY_HIT", "REENTRY", "REENTRY_TRIGGERED"}
 _BOOK_STAGES = {
+    "DYNAMIC_BOOK",
+    "TP1_BOOK",
+    "TP2_BOOK",
+    "PARTIAL_BOOK",
+    "PROFIT_BOOK",
+    "CLOSE_ADD_KEEP_ENTRY",
+}
+_SECURE_STAGES = {
     "QUICK_PROFIT",
     "EARLY_SECURE",
     "BE_SECURE",
@@ -174,17 +180,11 @@ _BOOK_STAGES = {
     "PROFIT_LOCK",
     "BE_LOCK",
     "DYNAMIC_SECURE",
-    "DYNAMIC_BOOK",
     "TRAIL_SL",
     "TRAIL_UPDATE",
     "TRAILING",
-    "TP1_BOOK",
-    "TP2_BOOK",
-    "PARTIAL_BOOK",
     "REENTRY_PROFIT",
     "CLOSE_ENTRY_KEEP_ADD",
-    "CLOSE_ADD_KEEP_ENTRY",
-    "PROFIT_BOOK",
 }
 _SL_STAGES = {"SL_HIT", "EARLY_LOSS_CUT", "LOSS_EXIT"}
 _FINAL_STAGES = {
@@ -234,7 +234,9 @@ def _classify_from_event(ev: dict):
     if st in _REENTRY_STAGES:
         return ("REENTRY", "تفعل التعزيز 🔥🔥")
     if st in _BOOK_STAGES:
-        return ("BOOK", "احجز وامن 🔥🔥")
+        return ("BOOK", "احجز 🔥🔥")
+    if st in _SECURE_STAGES:
+        return ("SECURE", "امن 🔥🔥")
     if st in _SL_STAGES:
         return ("SL", "⛔️ ستوب معوضة إن شاء الله")
     if st in ("TP3_HIT", "TP3"):
@@ -253,8 +255,10 @@ def _classify_from_event(ev: dict):
         if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
-    if any(k in st for k in ("SECURE", "BOOK", "TRAIL", "LOCK", "BE_")):
-        return ("BOOK", "احجز وامن 🔥🔥")
+    if "BOOK" in st:
+        return ("BOOK", "احجز 🔥🔥")
+    if any(k in st for k in ("SECURE", "TRAIL", "LOCK", "BE_")):
+        return ("SECURE", "امن 🔥🔥")
     if any(k in st for k in ("SL", "LOSS")):
         return ("SL", "⛔️ ستوب معوضة إن شاء الله")
     if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
@@ -271,24 +275,26 @@ def _classify_from_text(t: str):
     )
     if "إلغاء التعزيز" in t or "REENTRY_VETOED" in t:
         return ("SKIP", None)
-    if any(k in t for k in ("خرجت بأمان", "خروج تأمين", "تأمين الدخول")):
+    if any(k in t for k in ("خرجت بأمان", "خروج تأمين", "إغلاق آمن على نقطة التأمين")):
         return ("BE_CLOSE", "🛡️ تم الخروج على تأمين الدخول بربح ✅")
-    has_book_cmd = any(
+    has_book = any(k in t for k in ("احجز", "حجز أرباح", "حجز الأرباح", "حجز ذكي"))
+    has_secure = any(
         k in t
         for k in (
-            "احجز", "أمن", "امن", "حرك الستوب", "رفع الستوب", "انقل الستوب",
+            "تأمين", "أمن", "امن", "حرك الستوب", "رفع الستوب", "انقل الستوب",
             "تحديث الستوب", "أبقِ التعزيز", "ابقي التعزيز", "استمر أو خروج", "تتبع متحرك",
         )
     )
-    if not has_book_cmd:
-        if any(k in t for k in ("الهدف الثالث", "الهدف 3", "TP3")):
-            return ("TP3", "🎯 تم ضرب الهدف الثالث 🔥🔥")
-        if any(k in t for k in ("الهدف الثاني", "الهدف 2", "TP2")):
-            return ("TP2", "🎯 تم ضرب الهدف الثاني 🔥🔥")
-        if any(k in t for k in ("الهدف الأول", "الهدف 1", "TP1", "هدف 1")):
-            return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
-    if has_book_cmd or any(k in t for k in ("تأمين", "حجز")):
-        return ("BOOK", "احجز وامن 🔥🔥")
+    if has_book:
+        return ("BOOK", "احجز 🔥🔥")
+    if has_secure:
+        return ("SECURE", "امن 🔥🔥")
+    if any(k in t for k in ("الهدف الثالث", "الهدف 3", "TP3")):
+        return ("TP3", "🎯 تم ضرب الهدف الثالث 🔥🔥")
+    if any(k in t for k in ("الهدف الثاني", "الهدف 2", "TP2")):
+        return ("TP2", "🎯 تم ضرب الهدف الثاني 🔥🔥")
+    if any(k in t for k in ("الهدف الأول", "الهدف 1", "TP1", "هدف 1")):
+        return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
     if ("ربح" not in t) and any(k in t for k in ("تفعل التعزيز", "تفعيل التعزيز", "دخول التعزيز", "موافقة الخبراء على التعزيز")):
         return ("REENTRY", "تفعل التعزيز 🔥🔥")
     is_real_sl = (
@@ -392,7 +398,14 @@ def format_dev_trade_dm(ev: dict) -> str:
     if stage in _BOOK_STAGES:
         sl_part = f" | التأمين: <code>{new_sl:.2f}</code>" if new_sl > 0 else ""
         return (
-            f"🛡️ <b>حجز وتأمين (#{html.escape(tuid)}):</b>\n"
+            f"💰 <b>حجز أرباح (#{html.escape(tuid)}):</b>\n"
+            f"<blockquote>• الاتجاه: {side_ar} | السعر: <code>{px:.2f}</code>{sl_part}\n"
+            f"• الربح الحالي: <b>{pips:+d} نقطة</b></blockquote>"
+        )
+    if stage in _SECURE_STAGES:
+        sl_part = f" | التأمين: <code>{new_sl:.2f}</code>" if new_sl > 0 else ""
+        return (
+            f"🛡️ <b>تأمين الصفقة (#{html.escape(tuid)}):</b>\n"
             f"<blockquote>• الاتجاه: {side_ar} | السعر: <code>{px:.2f}</code>{sl_part}\n"
             f"• الربح الحالي: <b>{pips:+d} نقطة</b></blockquote>"
         )
@@ -411,8 +424,10 @@ def should_send_dev_dm(ev: dict) -> bool:
         key, ttl, persist = f"FINAL:{tuid}", 86400.0, True
     elif stage in _REENTRY_STAGES:
         key, ttl, persist = f"REENTRY:{tuid}", 21600.0, True
-    else:
+    elif stage in _BOOK_STAGES:
         key, ttl, persist = f"BOOK:{tuid}", 180.0, False
+    else:
+        key, ttl, persist = f"SECURE:{tuid}", 180.0, False
 
     now = time.time()
     with _LOCK:
