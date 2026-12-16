@@ -42,6 +42,19 @@ def _load_local_env(force: bool = False) -> None:
         pass
 
 _load_local_env(force=False)
+# APEX_ENV_LIVE_MTIME_SYNC
+_ENV_LAST_MTIME = 0.0
+def _sync_env_mtime() -> None:
+    global _ENV_LAST_MTIME
+    p = "/home/aliza6746/Trading_bot_777/.env"
+    try:
+        mt = os.path.getmtime(p)
+        if mt != _ENV_LAST_MTIME:
+            _ENV_LAST_MTIME = mt
+            _load_local_env(force=True)
+    except Exception:
+        pass
+
 
 DB_PATH = os.getenv("DB_PATH", "/home/aliza6746/Trading_bot_777/data/apex_v15.db")
 if not os.path.isabs(DB_PATH):
@@ -639,6 +652,7 @@ def install_expert_17(council_cls: Any) -> bool:
 
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
         res = orig_fn(self, *args, **kwargs)
+        _sync_env_mtime()
         if not _env_bool("AI_JUDGE_ENABLED", True):
             return res
         if getattr(_REENTRY_GUARD, "active", False):

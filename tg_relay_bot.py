@@ -1035,3 +1035,11 @@ if __name__ == "__main__":
 # [APEX_UPGRADE_PART2_V30]
 
 # [APEX_UPGRADE_V32_DAY2]
+
+# === APEX_DEV_PANEL_V2_START ===
+try:
+    import apex_dev_panel as _apex_dev_panel
+    _apex_dev_panel.install_dev_panel(globals())
+except Exception as _adp_err:
+    print(f'[DEV-PANEL] init warning: {_adp_err}', flush=True)
+# === APEX_DEV_PANEL_V2_END ===
