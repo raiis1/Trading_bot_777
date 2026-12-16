@@ -678,7 +678,7 @@ class SupremeCouncil16:
         p = self.policy
         trade_dir = 1.0 if trade_side == "BUY" else -1.0
         if outcome_kind == "TIGHT_SL":
-            p["sl_mult"] = float(np.clip(p.get("sl_mult", 1.02) + 0.03, 0.85, 1.45))
+            p["sl_mult"] = float(np.clip(p.get("sl_mult", 0.92) + 0.02, 0.75, 1.05))
             sb = self.agent_stats["secure_bot"]
             sb["weight"] = float(np.clip(sb["weight"] + 0.04, 0.40, 2.50))
             self.weights["secure_bot"] = sb["weight"]
@@ -717,7 +717,7 @@ class SupremeCouncil16:
         red = float(np.clip(sld * p["reentry_ratio"], 2.0, sld * 0.60))
 
         w_pr = self.weights.get("profit_bot", 1.0)
-        tp1_rr = (w_pr * p["tp1_rr"] + w_str * max(genome_tp[0], 0.80)) / max(w_pr + w_str, 1e-6)
+        tp1_rr = (w_pr * p["tp1_rr"] + w_str * max(genome_tp[0], 1.35)) / max(w_pr + w_str, 1e-6)
         tp2_rr = (w_pr * p["tp2_rr"] + w_str * max(genome_tp[1], 1.40)) / max(w_pr + w_str, 1e-6)
         tp3_rr = (w_pr * p["tp3_rr"] + w_str * max(genome_tp[2], 2.05)) / max(w_pr + w_str, 1e-6)
 
@@ -822,7 +822,7 @@ class SupremeCouncil16:
             lessons.append(f"توفير +{saved:.2f}R بالقطع المبكر"); updated += 1
         elif close_stage == "SL_HIT" and not secured_be:
             p["early_cut_flip_pct"] = float(np.clip(p["early_cut_flip_pct"] - 0.015 * wt, 0.62, 0.84))
-            p["sl_mult"] = float(np.clip(p["sl_mult"] + 0.02 * wt, 0.85, 1.45))
+            p["sl_mult"] = float(np.clip(p["sl_mult"] + 0.015 * wt, 0.75, 1.05))
 
         # 4) Learn Secure & Trailing Specialist
         sb = self.agent_stats["secure_bot"]
@@ -968,7 +968,7 @@ def _patch_supreme_council_ai():
 
         base_be_r = float(p.get("early_be_r", 0.52))
         if same_dir and c_pct >= 0.72:
-            eff_be_r = min(0.85, base_be_r * 1.15)
+            eff_be_r = max(0.72, min(0.92, base_be_r * 1.15))
         elif opp_dir and c_pct >= 0.58:
             eff_be_r = max(0.32, base_be_r * 0.75)
         else:
@@ -1059,7 +1059,7 @@ def _patch_supreme_council_ai():
 
         if close_stage == "BE_HIT" and hold_sec < 240 and max_fav_r < 0.72 and not tp1_hit:
             p["be_whipsaws"] = p.get("be_whipsaws", 0.0) + 1.0
-            p["early_be_r"] = float(np.clip(p["early_be_r"] + 0.02 * wt, 0.34, 0.80))
+            p["early_be_r"] = float(np.clip(p["early_be_r"] + 0.02 * wt, 0.72, 0.92))
             p["be_lock_usd"] = float(np.clip(p["be_lock_usd"] - 0.03 * wt, 0.35, 1.50))
             ai_lessons.append(f"موازنة التأمين إلى +{p['early_be_r']:.2f}R")
 
@@ -1629,3 +1629,12 @@ try:
 except Exception:
     pass
 # === APEX_RAM_DIET_END ===
+
+# === APEX_RR_GUARD_START ===
+try:
+    import apex_rr_guard as _apex_rr_guard
+    if "SupremeCouncil16" in globals():
+        _apex_rr_guard.install_rr_guard(SupremeCouncil16)
+except Exception as _rrg_err:
+    print(f"[RR-GUARD] init warning: {_rrg_err}", flush=True)
+# === APEX_RR_GUARD_END ===

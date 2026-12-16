@@ -22,16 +22,16 @@ DATA_TICKER = os.getenv("DATA_TICKER", "GC=F")
 SCAN_INTERVAL_SEC = int(os.getenv("SCAN_INTERVAL_SEC", "15"))
 
 # Calibrated Gold (XAU/USD) Boundaries for 40-50+ Sequential Trades/Day
-MIN_SL_USD = float(os.getenv("MIN_SL_USD", "4.5"))
-MAX_SL_USD = float(os.getenv("MAX_SL_USD", "8.2"))
-TRAIL_STEP_USD = float(os.getenv("TRAIL_STEP_USD", "2.00"))
+MIN_SL_USD = 2.8 
+MAX_SL_USD = 4.2 
+TRAIL_STEP_USD = 1.50 
 
 # Sequential 1-by-1 High-Frequency Cadence (45-55/day default)
 TARGET_TRADES_MIN = int(os.getenv("TARGET_TRADES_MIN", "45"))
 TARGET_TRADES_MAX = int(os.getenv("TARGET_TRADES_MAX", "55"))
 MAX_DAILY_TRADES = 999999
 MAX_OPEN_TRADES = 1
-MIN_COOLDOWN_SEC = 15
+MIN_COOLDOWN_SEC = 180 
 MAX_HOLD_MINUTES = int(os.getenv("MAX_HOLD_MINUTES", "24"))
 
 # 16-Expert Council Consensus & Learning
