@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-APEX-DNA v47.0 — Stage-Accurate Channel Cleaner with Separated Booking (احجز 🔥🔥)
-& Securing (امن 🔥🔥) Messages, Independent Cooldowns & Exact-Pips Developer DM.
+APEX-DNA v47.1 — Clean Channel Updates with Per-Channel Close-Pips Toggle
+(show/hide exact win/loss pips on final trade close) + Separated Booking (احجز 🔥🔥)
+& Securing (امن 🔥🔥) Alerts + Exact-Pips Developer DM.
 """
 import html
 import pathlib
@@ -19,6 +20,7 @@ _TLS = threading.local()
 _DM_DEDUP = {}
 _CH_SENT_ONCE = {}   # (slot, trade_key, kind) -> ts
 _CH_STAGE_CD = {}    # (slot, trade_key, kind) -> ts
+_PIPS_TXT_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*(?:نقطة|نقاط|pips|pip)\b", re.I)
 
 
 def _conn() -> sqlite3.Connection:
@@ -40,8 +42,8 @@ def init_v42_db() -> None:
                     "CREATE TABLE IF NOT EXISTS v42_channel_prefs ("
                     "k TEXT PRIMARY KEY, v TEXT NOT NULL)"
                 )
-                c.execute("INSERT OR IGNORE INTO v42_channel_prefs VALUES ('hide_sl_public', '0')")
-                c.execute("INSERT OR IGNORE INTO v42_channel_prefs VALUES ('hide_sl_vip', '0')")
+                c.execute("INSERT OR IGNORE INTO v42_channel_prefs VALUES ('show_close_pips_public', '1')")
+                c.execute("INSERT OR IGNORE INTO v42_channel_prefs VALUES ('show_close_pips_vip', '1')")
                 c.execute("CREATE TABLE IF NOT EXISTS v42_sent_dm (k TEXT PRIMARY KEY, ts REAL)")
                 c.commit()
     except Exception:
@@ -67,37 +69,50 @@ def is_in_channel_send() -> bool:
     return bool(getattr(_TLS, "in_ch_send", False))
 
 
-def is_sl_hidden(slot: str = "public") -> bool:
+def is_close_pips_shown(slot: str = "public") -> bool:
     s = str(slot or "public").lower().strip()
-    key = "hide_sl_vip" if s == "vip" else "hide_sl_public"
+    key = "show_close_pips_vip" if s == "vip" else "show_close_pips_public"
     try:
         with _conn() as c:
             row = c.execute("SELECT v FROM v42_channel_prefs WHERE k=?", (key,)).fetchone()
-        return (str(row[0]) == "1") if row else False
+        return (str(row[0]) == "1") if row else True
     except Exception:
-        return False
+        return True
 
 
-def are_any_sl_hidden() -> bool:
-    return is_sl_hidden("public") or is_sl_hidden("vip")
-
-
-def toggle_sl_hidden(slot: str = "all") -> bool:
+def toggle_close_pips(slot: str = "all") -> bool:
+    """Toggle showing exact win/loss pips at trade close. Returns True if now SHOWN."""
     s = str(slot or "all").lower().strip()
     with _LOCK:
         with _conn() as c:
             if s in ("public", "vip"):
-                key = f"hide_sl_{s}"
-                nv = "0" if is_sl_hidden(s) else "1"
+                key = f"show_close_pips_{s}"
+                new_show = not is_close_pips_shown(s)
+                nv = "1" if new_show else "0"
                 c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES (?, ?)", (key, nv))
                 c.commit()
-                return nv == "1"
-            new_hide = not are_any_sl_hidden()
-            nv = "1" if new_hide else "0"
-            c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('hide_sl_public', ?)", (nv,))
-            c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('hide_sl_vip', ?)", (nv,))
+                return new_show
+            both_on = is_close_pips_shown("public") and is_close_pips_shown("vip")
+            new_show = not both_on
+            nv = "1" if new_show else "0"
+            c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('show_close_pips_public', ?)", (nv,))
+            c.execute("INSERT OR REPLACE INTO v42_channel_prefs VALUES ('show_close_pips_vip', ?)", (nv,))
             c.commit()
-            return new_hide
+            return new_show
+
+
+# Backward-compatible hooks used by apex_pro_core.py button injector & callback router:
+# True = hidden (🔴 مخفي), False = shown (🟢 شغّال)
+def is_sl_hidden(slot: str = "public") -> bool:
+    return not is_close_pips_shown(slot)
+
+
+def are_any_sl_hidden() -> bool:
+    return (not is_close_pips_shown("public")) or (not is_close_pips_shown("vip"))
+
+
+def toggle_sl_hidden(slot: str = "all") -> bool:
+    return not toggle_close_pips(slot)
 
 
 def _dedup_channel_kind(slot: str, trade_key: str, kind: str) -> bool:
@@ -192,8 +207,12 @@ _FINAL_STAGES = {
     "TP1_HIT",
     "TP2_HIT",
     "TP3_HIT",
+    "TP1",
+    "TP2",
+    "TP3",
     "TIME_EXIT",
     "BE_HIT",
+    "BE",
     "TRAIL_HIT",
     "TRAIL_STOP",
     "PROFIT_GUARD_EXIT",
@@ -201,19 +220,72 @@ _FINAL_STAGES = {
     "REENTRY_PROFIT_EXIT",
     "EXIT_ALL_REENTRY_PROFIT",
     "MANUAL_CLOSE",
+    "CLOSE",
     "FORCE_CLOSE",
     "EMERGENCY_CLOSE",
 }
 
 
-def _extract_pips(ev: dict):
-    for pk in ("pnl_pips", "total_pips", "net_pips", "pips_total", "pips"):
-        if ev.get(pk) is not None:
+def _extract_pips(ev, text: str = ""):
+    if isinstance(ev, dict):
+        for pk in ("pnl_pips", "total_pips", "net_pips", "pips_total", "pips"):
+            if ev.get(pk) is not None:
+                try:
+                    return int(round(float(ev[pk])))
+                except Exception:
+                    pass
+        if ev.get("pnl_usd") is not None:
             try:
-                return float(ev[pk])
+                return int(round(float(ev["pnl_usd"]) * 10.0))
+            except Exception:
+                pass
+        try:
+            side_u = str(ev.get("side") or "").upper()
+            entry = float(ev.get("entry") or ev.get("entry_price") or ev.get("avg_entry") or 0.0)
+            px = float(ev.get("exit_price") or ev.get("price") or ev.get("close_price") or 0.0)
+            if entry > 0 and px > 0 and side_u in ("BUY", "SELL"):
+                diff = (px - entry) if side_u == "BUY" else (entry - px)
+                return int(round(diff * 10.0))
+        except Exception:
+            pass
+    if isinstance(text, str) and text:
+        m = _PIPS_TXT_RE.search(text)
+        if m:
+            try:
+                return int(round(float(m.group(1))))
             except Exception:
                 pass
     return None
+
+
+def _format_channel_outcome(kind: str, base_txt: str, show_pips: bool, pips):
+    if not show_pips:
+        return base_txt
+    if kind == "PROFIT_CLOSE":
+        if pips is not None and abs(pips) > 0:
+            return f"💰 تم إغلاق الصفقة على ربح (+{abs(pips)} نقطة) ✅"
+        return base_txt
+    if kind == "SL":
+        if pips is not None and abs(pips) > 0:
+            return f"⛔️ ستوب معوضة إن شاء الله (-{abs(pips)} نقطة)"
+        return base_txt
+    if kind == "BE_CLOSE":
+        if pips is not None and pips > 0:
+            return f"🛡️ تم الخروج على تأمين الدخول بربح (+{abs(pips)} نقطة) ✅"
+        return "🛡️ تم الخروج على تأمين الدخول (0 نقطة) ✅"
+    if kind == "TP1":
+        if pips is not None and abs(pips) > 0:
+            return f"🎯 تم ضرب الهدف الأول (+{abs(pips)} نقطة) 🔥🔥"
+        return base_txt
+    if kind == "TP2":
+        if pips is not None and abs(pips) > 0:
+            return f"🎯 تم ضرب الهدف الثاني (+{abs(pips)} نقطة) 🔥🔥"
+        return base_txt
+    if kind == "TP3":
+        if pips is not None and abs(pips) > 0:
+            return f"🎯 تم ضرب الهدف الثالث (+{abs(pips)} نقطة) 🔥🔥"
+        return base_txt
+    return base_txt
 
 
 def _classify_from_event(ev: dict):
@@ -221,7 +293,7 @@ def _classify_from_event(ev: dict):
         return None
     if str(ev.get("type") or "").upper() != "TRADE_UPDATE":
         return None
-    st = str(ev.get("stage") or "").upper().strip()
+    st = str(ev.get("stage") or ev.get("status") or "").upper().strip()
     if not st:
         return None
 
@@ -245,14 +317,14 @@ def _classify_from_event(ev: dict):
         return ("TP2", "🎯 تم ضرب الهدف الثاني 🔥🔥")
     if st in ("TP1_HIT", "TP1"):
         return ("TP1", "🎯 تم ضرب الهدف الأول 🔥🔥")
-    if st == "BE_HIT":
+    if st in ("BE_HIT", "BE"):
         return ("BE_CLOSE", "🛡️ تم الخروج على تأمين الدخول بربح ✅")
     if st in ("TRAIL_HIT", "TRAIL_STOP", "PROFIT_GUARD_EXIT", "REENTRY_PROFIT_EXIT", "EXIT_ALL_REENTRY_PROFIT"):
-        if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
+        if (pips is not None and pips < -1) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
-    if st in ("TIME_EXIT", "MANUAL_CLOSE", "FORCE_CLOSE", "EMERGENCY_CLOSE"):
-        if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
+    if st in ("TIME_EXIT", "MANUAL_CLOSE", "CLOSE", "FORCE_CLOSE", "EMERGENCY_CLOSE"):
+        if (pips is not None and pips < -1) or (pnl_r is not None and pnl_r < -0.05):
             return ("SL", "⛔️ ستوب معوضة إن شاء الله")
         return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
     if "BOOK" in st:
@@ -261,7 +333,7 @@ def _classify_from_event(ev: dict):
         return ("SECURE", "امن 🔥🔥")
     if any(k in st for k in ("SL", "LOSS")):
         return ("SL", "⛔️ ستوب معوضة إن شاء الله")
-    if (pips is not None and pips < -1.0) or (pnl_r is not None and pnl_r < -0.05):
+    if (pips is not None and pips < -1) or (pnl_r is not None and pnl_r < -0.05):
         return ("SL", "⛔️ ستوب معوضة إن شاء الله")
     return ("PROFIT_CLOSE", "💰 تم إغلاق الصفقة على ربح ✅")
 
@@ -300,7 +372,7 @@ def _classify_from_text(t: str):
     is_real_sl = (
         any(k in t_clean for k in ("معوضة", "ضرب الستوب", "SL_HIT", "EARLY_LOSS_CUT"))
         or ("⛔" in t_clean and ("ستوب" in t_clean or "خسارة" in t_clean))
-        or (bool(re.search(r"-\d+(?:\.\d+)?\s*(?:نقطة|pips)", t_clean)) and ("ربح +" not in t_clean))
+        or (bool(re.search(r"-\d+(?:\.\d+)?\s*(?:نقطة|pips)", t_clean, re.I)) and ("ربح +" not in t_clean))
     )
     if is_real_sl:
         return ("SL", "⛔️ ستوب معوضة إن شاء الله")
@@ -321,11 +393,11 @@ def transform_channel_text(text: str, slot: str = "public", ev: dict = None, rep
     classified = _classify_from_event(ctx_ev) or _classify_from_text(t)
     if not classified:
         return text, False
-    kind, out_txt = classified
-    if kind == "SKIP" or out_txt is None:
+    kind, base_txt = classified
+    if kind == "SKIP" or base_txt is None:
         return None, True
-    if kind == "SL" and is_sl_hidden(slot):
-        return None, True
+    pips = _extract_pips(ctx_ev, t)
+    out_txt = _format_channel_outcome(kind, base_txt, is_close_pips_shown(slot), pips)
     tkey = ""
     if isinstance(ctx_ev, dict) and ctx_ev.get("trade_uid"):
         tkey = f"uid:{ctx_ev['trade_uid']}"
@@ -350,18 +422,8 @@ def format_dev_trade_dm(ev: dict) -> str:
     entry = float(ev.get("entry") or ev.get("entry_price") or ev.get("avg_entry") or 0.0)
     px = float(ev.get("exit_price") or ev.get("price") or ev.get("close_price") or 0.0)
     new_sl = float(ev.get("new_sl") or ev.get("sl") or 0.0)
-
     raw_pips = _extract_pips(ev)
-    if raw_pips is not None:
-        pips = int(round(raw_pips))
-    elif ev.get("pnl_usd") is not None:
-        pips = int(round(float(ev["pnl_usd"]) * 10.0))
-    elif entry > 0 and px > 0 and side_u in ("BUY", "SELL"):
-        diff = (px - entry) if side_u == "BUY" else (entry - px)
-        pips = int(round(diff * 10.0))
-    else:
-        pips = 0
-
+    pips = int(raw_pips) if raw_pips is not None else 0
     raw_r = ev.get("pnl_r") if ev.get("pnl_r") is not None else ev.get("total_r")
     pnl_r = float(raw_r or 0.0)
     is_final = bool(ev.get("is_final") or ev.get("closed") or (stage in _FINAL_STAGES))

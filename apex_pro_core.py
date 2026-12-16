@@ -3129,7 +3129,7 @@ def _safe_handle_ui(u: dict):
                     import apex_v42_channel_clean as _v42u
                     slot42 = data.split(":")[-1]
                     hid42 = _v42u.toggle_sl_hidden(slot42)
-                    toast42 = "⛔️ تم إخفاء تحديثات الستوب من القناة 🔴" if hid42 else "⛔️ تم تفعيل تحديثات الستوب في القناة 🟢"
+                    toast42 = "📊 تم إخفاء نقاط الربح والخسارة بنهاية الصفقة 🔴" if hid42 else "📊 تم تفعيل إظهار نقاط الربح والخسارة بنهاية الصفقة 🟢"
                     pro_tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": toast42[:180]})
                     if slot42 in ("public", "vip") and callable(globals().get("view_channel_settings")):
                         t42, kb42 = view_channel_settings(slot42, toast42)
@@ -4814,7 +4814,7 @@ def _v42_inject_sl_buttons(payload: dict) -> dict:
         slot = "vip" if "apexui:ask:set_ch_vip" in cbs else "public"
         hid = _v42.is_sl_hidden(slot)
         btn = [{
-            "text": ("⛔️ تحديثات الستوب: 🔴 مخفي" if hid else "⛔️ تحديثات الستوب: 🟢 شغّال"),
+            "text": ("📊 نقاط نهاية الصفقة: 🔴 مخفي" if hid else "📊 نقاط نهاية الصفقة: 🟢 شغّال"),
             "callback_data": f"apexui:v42sl:tog:{slot}",
         }]
         new_kb = list(kb)
@@ -4828,7 +4828,7 @@ def _v42_inject_sl_buttons(payload: dict) -> dict:
     if any(c.startswith("apexui:pubset:") for c in cbs):
         any_hid = _v42.are_any_sl_hidden()
         btn = [{
-            "text": ("⛔️ تحديثات الستوب بالقنوات: 🔴 مخفي — اضغط للإظهار" if any_hid else "⛔️ تحديثات الستوب بالقنوات: 🟢 ظاهرة — اضغط للإخفاء"),
+            "text": ("📊 نقاط نهاية الصفقة بالقنوات: 🔴 مخفي — اضغط للإظهار" if any_hid else "📊 نقاط نهاية الصفقة بالقنوات: 🟢 ظاهرة — اضغط للإظهار"),
             "callback_data": "apexui:v42sl:tog:all",
         }]
         new_kb = list(kb)
