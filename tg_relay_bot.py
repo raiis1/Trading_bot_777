@@ -19,17 +19,6 @@ from typing import Any, Dict, List, Optional
 
 import requests
 import sys as _psys, os as _pos; _psys.path.insert(0, _pos.path.expanduser('~/Trading_bot_777')); import priv_rep_only
-
-# === APEX_DEV_PANEL_V3_START ===
-try:
-    import apex_dev_panel as _apex_dev_panel_v3
-    _apex_dev_panel_v3.install_dev_panel()
-except Exception as _adp3_err:
-    print(f"[DEV-PANEL v3] init error: {_adp3_err}", flush=True)
-# === APEX_DEV_PANEL_V3_END ===
-
-
-
 def load_env(p: str = ".env") -> None:
     f = Path(p)
     if not f.exists():
