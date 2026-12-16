@@ -622,8 +622,30 @@ def _extract_inputs(orig_fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any])
                 if ek in v and isinstance(v[ek], (str, int, float, bool)):
                     extra[ek] = round(v[ek], 3) if isinstance(v[ek], float) else v[ek]
 
+    # APEX_AI17_CANDLE_CACHE_FALLBACK
+    if not m1_raw or not m5_raw:
+        for val in list(bound_map.values()):
+            if isinstance(val, list) and len(val) >= 5 and isinstance(val[-1], dict):
+                lk = {str(k).lower() for k in val[-1].keys()}
+                if {"o", "h", "l", "c"}.issubset(lk) or {"open", "high", "low", "close"}.issubset(lk):
+                    if m1_raw is None:
+                        m1_raw = val
+                    elif m5_raw is None:
+                        m5_raw = val
     m1 = _normalize_candles(m1_raw, limit=18)
     m5 = _normalize_candles(m5_raw, limit=12)
+    if len(m1) < 5 or len(m5) < 3:
+        try:
+            cpath = "/home/aliza6746/Trading_bot_777/data/m1_warmup_cache.json"
+            if os.path.exists(cpath) and (time.time() - os.path.getmtime(cpath)) <= 360:
+                with open(cpath, "r", encoding="utf-8", errors="ignore") as cf:
+                    cdata = json.load(cf)
+                if len(m1) < 5 and isinstance(cdata.get("m1"), list):
+                    m1 = _normalize_candles(cdata["m1"], limit=18)
+                if len(m5) < 3 and isinstance(cdata.get("m5"), list):
+                    m5 = _normalize_candles(cdata["m5"], limit=12)
+        except Exception:
+            pass
     if price <= 0 and m1:
         price = m1[-1]["c"]
     return {"m1": m1, "m5": m5, "price": price, "extra": extra}

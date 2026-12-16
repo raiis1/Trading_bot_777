@@ -364,3 +364,12 @@ except Exception as _omega38_err:
     print(f"[OMEGA_HOOK_WARN:market_feed.py] {_omega38_err}", flush=True)
 
 # [APEX_FIX_V41_STOP_BLEEDING]
+
+# === APEX_M1_WARMUP_START ===
+try:
+    import apex_m1_warmup as _apex_m1w
+    if "MarketFeed" in globals():
+        _apex_m1w.install_m1_warmup(MarketFeed)
+except Exception:
+    pass
+# === APEX_M1_WARMUP_END ===
