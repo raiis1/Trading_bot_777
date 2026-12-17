@@ -1767,3 +1767,76 @@ try:
     _install_vibe_gold_edge()
 except Exception as _vge_err:
     print(f"[VIBE-EDGE] init warning: {_vge_err}")
+# === APEX_QUANT_V31_HOOK ===
+def _install_v31_quant_council():
+    try:
+        from apex_quant_core import QUANT_CORE
+    except Exception:
+        return
+
+    cls = globals().get("SupremeCouncil16")
+    if cls is None or getattr(cls, "_v31_quant_hooked", False):
+        return
+
+    for mname in ("deliberate", "evaluate", "decide", "analyze", "vote"):
+        orig = getattr(cls, mname, None)
+        if not callable(orig):
+            continue
+
+        def _make_wrapper(fn):
+            def _wrapped(self, *args, **kwargs):
+                res = fn(self, *args, **kwargs)
+                try:
+                    if not isinstance(res, dict):
+                        return res
+                    side_key = None
+                    for k in ("action", "signal", "side", "decision", "direction"):
+                        if k in res and str(res[k]).upper() in ("BUY", "SELL"):
+                            side_key = k
+                            break
+                    if not side_key:
+                        return res
+
+                    side_val = str(res[side_key]).upper()
+                    conf_key = None
+                    for k in ("confidence", "consensus", "score", "agreement", "win_prob"):
+                        if k in res and isinstance(res[k], (int, float)):
+                            conf_key = k
+                            break
+                    conf_val = float(res[conf_key]) if conf_key else 0.65
+
+                    votes = res.get("votes") or res.get("expert_votes") or res.get("details")
+                    m5 = kwargs.get("m5") or kwargs.get("candles_m5")
+                    if m5 is None:
+                        for a in args:
+                            if isinstance(a, (list, tuple)) and len(a) >= 20:
+                                m5 = a
+                                break
+
+                    gate = QUANT_CORE.evaluate_decision_gate(
+                        side=side_val,
+                        confidence=conf_val,
+                        votes_map=votes,
+                        m5_candles=m5,
+                    )
+                    res["quant_meta"] = gate
+                    if conf_key and gate.get("adjusted_conf") is not None:
+                        res[conf_key] = gate["adjusted_conf"]
+                    if gate.get("sl_usd"):
+                        res["quant_sl_usd"] = gate["sl_usd"]
+
+                    if not gate.get("allow", True):
+                        res[side_key] = "WAIT"
+                        res["quant_blocked"] = gate.get("reason", "QUANT_FILTER")
+                        print(f"[QUANT-V31] Blocked {side_val}: {res['quant_blocked']}", flush=True)
+                except Exception:
+                    pass
+                return res
+            return _wrapped
+
+        setattr(cls, mname, _make_wrapper(orig))
+        break
+
+    cls._v31_quant_hooked = True
+
+_install_v31_quant_council()

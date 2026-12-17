@@ -875,7 +875,45 @@ def run_engine() -> None:
             shadow_arena.promote_best(brain)
             gc.collect()
         time.sleep(config.SCAN_INTERVAL_SEC)
+# === APEX_QUANT_V31_HOOK ===
+def _install_v31_quant_main():
+    try:
+        from apex_quant_core import QUANT_CORE
+    except Exception:
+        return
 
+    cls = globals().get("TradeTracker")
+    if cls is None or getattr(cls, "_v31_quant_hooked", False):
+        return
+
+    for mname in ("_close_trade", "close_trade", "record_close", "finalize_trade"):
+        orig = getattr(cls, mname, None)
+        if callable(orig):
+            def _make_close_wrapper(fn):
+                def _wrapped(self, *args, **kwargs):
+                    res = fn(self, *args, **kwargs)
+                    try:
+                        t = args[0] if args and isinstance(args[0], dict) else (res if isinstance(res, dict) else {})
+                        if isinstance(t, dict):
+                            QUANT_CORE.register_closed_trade(
+                                trade_id=t.get("id", t.get("trade_id", int(time.time()))),
+                                side=t.get("side", t.get("direction", "")),
+                                entry=t.get("entry", t.get("entry_price", 0)),
+                                sl=t.get("sl", t.get("stop_loss", 0)),
+                                tp1=t.get("tp1", t.get("tp", 0)),
+                                pnl_usd=t.get("pnl_usd", t.get("pnl", t.get("profit_usd", 0))),
+                                exit_reason=t.get("close_reason", t.get("reason", kwargs.get("reason", ""))),
+                                experts=str(t.get("experts", "")),
+                            )
+                    except Exception:
+                        pass
+                    return res
+                return _wrapped
+            setattr(cls, mname, _make_close_wrapper(orig))
+
+    cls._v31_quant_hooked = True
+
+_install_v31_quant_main()
 
 if __name__ == "__main__":
     run_engine()

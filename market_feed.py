@@ -373,3 +373,48 @@ try:
 except Exception:
     pass
 # === APEX_M1_WARMUP_END ===
+# === APEX_QUANT_V31_HOOK ===
+def _install_v31_quant_feed():
+    try:
+        from apex_quant_core import QUANT_CORE
+    except Exception:
+        return
+
+    cls = globals().get("MarketFeed")
+    if cls is None or getattr(cls, "_v31_quant_hooked", False):
+        return
+
+    for mname in ("get_live_price", "fetch_live_price", "get_price", "get_snapshot", "fetch_spot"):
+        orig = getattr(cls, mname, None)
+        if callable(orig):
+            def _make_wrapper(fn):
+                def _wrapped(self, *args, **kwargs):
+                    res = fn(self, *args, **kwargs)
+                    try:
+                        if isinstance(res, dict):
+                            p = res.get("price") or res.get("spot") or res.get("mid") or res.get("bid")
+                            b = res.get("bid")
+                            a = res.get("ask")
+                            sp = res.get("spread")
+                            if p:
+                                QUANT_CORE.on_price_tick(p, bid=b, ask=a, spread=sp)
+                                setattr(self, "last_spread_usd", QUANT_CORE.last_spread_usd)
+                        elif isinstance(res, (int, float)) and res > 100:
+                            QUANT_CORE.on_price_tick(
+                                res,
+                                bid=getattr(self, "last_bid", None),
+                                ask=getattr(self, "last_ask", None),
+                                spread=getattr(self, "last_spread_usd", None),
+                            )
+                        elif isinstance(res, (list, tuple)) and res and isinstance(res[0], (int, float)):
+                            QUANT_CORE.on_price_tick(res[0])
+                    except Exception:
+                        pass
+                    return res
+                return _wrapped
+            setattr(cls, mname, _make_wrapper(orig))
+
+    setattr(cls, "get_quant_spread_usd", lambda self: QUANT_CORE.last_spread_usd)
+    cls._v31_quant_hooked = True
+
+_install_v31_quant_feed()
