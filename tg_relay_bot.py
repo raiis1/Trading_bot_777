@@ -1022,6 +1022,12 @@ def _apr_private_scheduler_loop():
 _apr_install_hooks()
 _apr_th.Thread(target=_apr_private_scheduler_loop, daemon=True).start()
 # [APEX_PRIVATE_REPORTS_END]
+# === APEX_UI_V32_HOOK ===
+try:
+    from apex_ui_formatter import install_telegram_channel_formatter
+    install_telegram_channel_formatter()
+except Exception:
+    pass
 
 if __name__ == "__main__":
     print(f"🏛️ APEX-DNA v19.0 Dual-Mode 16-Expert Relay UP on http://{RELAY_HOST}:{RELAY_PORT} | TOR={USE_TOR} | CH={CHANNEL_ID}", flush=True)
