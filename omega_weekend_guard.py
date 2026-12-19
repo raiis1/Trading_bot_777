@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import html, json, os, re, signal, sqlite3, subprocess, sys, time
+import html, json, os, re, signal, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 try:
@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 BASE_DIR = Path("/home/aliza6746/Trading_bot_777")
 DATA_DIR = BASE_DIR / "data"
 LOG_DIR = BASE_DIR / "logs"
-DB_PATH = DATA_DIR / "apex_pro_stats.db"
+STATE_FILE = DATA_DIR / "omega_watchdog_state.json"
 STATUS_FILE = DATA_DIR / "omega_watchdog_status.json"
 MAIN_LOG = LOG_DIR / "main_watchdog.log"
 RELAY_LOG = LOG_DIR / "relay.log"
@@ -52,6 +52,33 @@ def _sess():
         _SESS = s
     return _SESS
 
+def _load_state():
+    try:
+        if STATE_FILE.exists():
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception as e:
+        print(f"[OMEGA_STATE_READ_ERR] {e}", file=sys.stderr, flush=True)
+    return {}
+
+def _save_state(data):
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(STATE_FILE))
+    except Exception as e:
+        print(f"[OMEGA_STATE_WRITE_ERR] {e}", file=sys.stderr, flush=True)
+
+def _get(k, default=""):
+    return _load_state().get(k, default)
+
+def _set(k, v):
+    st = _load_state()
+    st[k] = v
+    _save_state(st)
+
 def _tg_creds():
     env = _env()
     tok = ""
@@ -87,30 +114,6 @@ def send_alert(msg):
             continue
     return False
 
-def _db():
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(DB_PATH), timeout=10)
-    c.execute("PRAGMA journal_mode=WAL;")
-    c.execute("PRAGMA synchronous=NORMAL;")
-    c.execute("CREATE TABLE IF NOT EXISTS pro_settings (key TEXT PRIMARY KEY, value TEXT)")
-    return c
-
-def _get(k, default=""):
-    try:
-        with _db() as c:
-            row = c.execute("SELECT value FROM pro_settings WHERE key=?", (k,)).fetchone()
-            return row[0] if row and row[0] is not None else default
-    except Exception:
-        return default
-
-def _set(k, v):
-    try:
-        with _db() as c:
-            c.execute("INSERT INTO pro_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, str(v)))
-            c.commit()
-    except Exception:
-        pass
-
 def _ny_now():
     u = datetime.now(timezone.utc)
     if ZoneInfo is not None:
@@ -126,23 +129,22 @@ def _ny_now():
     return u.astimezone(timezone(timedelta(hours=-4 if ds <= u < de else -5)))
 
 def get_market_closure_info():
-    if str(_env().get("FORCE_RUN_WEEKEND", "0")).strip() in ("1", "true", "True") or _get("omega_weekend_bypass", "0") == "1":
+    if str(_env().get("FORCE_RUN_WEEKEND", "0")).strip() in ("1", "true", "True") or str(_get("omega_weekend_bypass", "0")) == "1":
         return False, "", "", ""
     ny = _ny_now()
     wd, mins = ny.weekday(), ny.hour * 60 + ny.minute
+    if (wd == 4 and mins >= 1025) or wd == 5 or (wd == 6 and mins < 1075):
+        fri = ny.date() - timedelta(days=(wd - 4) % 7)
+        sun = fri + timedelta(days=2)
+        ro = ny.replace(year=sun.year, month=sun.month, day=sun.day, hour=17, minute=55, second=0, microsecond=0)
+        bg = ro.astimezone(timezone(timedelta(hours=3)))
+        return True, f"WEEKEND_{fri.isoformat()}", "العطلة الأسبوعية لسوق الذهب (السبت والأحد)", bg.strftime("%Y-%m-%d %I:%M %p بتوقيت بغداد")
     if (ny.month == 12 and ny.day == 25) or (ny.month == 1 and ny.day == 1):
         add_d = 2 if wd == 4 else 1
         ro = (ny + timedelta(days=add_d)).replace(hour=17, minute=55, second=0, microsecond=0)
         bg = ro.astimezone(timezone(timedelta(hours=3)))
         return True, f"HOLIDAY_{ny.date().isoformat()}", "عطلة رسمية للسوق العالمي", bg.strftime("%Y-%m-%d %I:%M %p بتوقيت بغداد")
-    closed = (wd == 4 and mins >= 1025) or wd == 5 or (wd == 6 and mins < 1075)
-    if not closed:
-        return False, "", "", ""
-    fri = ny.date() - timedelta(days=(wd - 4) % 7)
-    sun = fri + timedelta(days=2)
-    ro = ny.replace(year=sun.year, month=sun.month, day=sun.day, hour=17, minute=55, second=0, microsecond=0)
-    bg = ro.astimezone(timezone(timedelta(hours=3)))
-    return True, f"WEEKEND_{fri.isoformat()}", "العطلة الأسبوعية لسوق الذهب (السبت والأحد)", bg.strftime("%Y-%m-%d %I:%M %p بتوقيت بغداد")
+    return False, "", "", ""
 
 def should_main_exit_for_weekend():
     return get_market_closure_info()[0]
@@ -220,32 +222,32 @@ def _launch(script_name, log_path):
 def _write_status(mode, closed, reopen, main_up, relay_up):
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        STATUS_FILE.write_text(json.dumps({
+        tmp = STATUS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({
             "mode": mode, "market_closed": closed, "reopen_baghdad": reopen,
             "main_running": main_up, "relay_running": relay_up,
             "updated_at": datetime.now(timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S")
         }, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(STATUS_FILE))
     except Exception:
         pass
 
 def omega_watchdog_tick(force=False):
     _trim(WD_LOG)
     now = time.time()
-    # 1) Keep tg_relay_bot.py alive 24/7
     relay_up = bool(get_pids("tg_relay_bot.py"))
     if not relay_up:
         ok_r, _ = _launch("tg_relay_bot.py", RELAY_LOG)
         relay_up = ok_r
-        if ok_r and (now - float(_get("omega_relay_alert_ts", "0") or 0)) >= ALERT_MIN_GAP:
+        if ok_r and (now - float(_get("omega_relay_alert_ts", 0) or 0)) >= ALERT_MIN_GAP:
             _set("omega_relay_alert_ts", int(now))
             send_alert("🐕 <b>OMEGA Watchdog:</b> تمت إعادة تشغيل بوت التحكم (tg_relay_bot.py) تلقائياً ✅")
 
-    # 2) Market-aware main.py guard
     closed, cid, reason, reopen = get_market_closure_info()
     main_pids = get_pids("main.py")
     if closed:
         stopped = stop_script("main.py") if main_pids else 0
-        if _get("omega_last_sleep_id", "") != cid:
+        if str(_get("omega_last_sleep_id", "")) != cid:
             _set("omega_last_sleep_id", cid)
             act = "تم إيقاف محرك التداول (main.py) تلقائياً" if stopped else "محرك التداول (main.py) متوقف تلقائياً"
             send_alert(
@@ -257,27 +259,23 @@ def omega_watchdog_tick(force=False):
         _write_status("WEEKEND_SLEEP", True, reopen, False, relay_up)
         return
 
-    last_sleep = _get("omega_last_sleep_id", "")
-    waking = bool(last_sleep and _get("omega_last_wake_id", "") != last_sleep)
+    last_sleep = str(_get("omega_last_sleep_id", ""))
+    waking = bool(last_sleep and str(_get("omega_last_wake_id", "")) != last_sleep)
     if main_pids:
         if waking:
             _set("omega_last_wake_id", last_sleep)
         _write_status("ACTIVE", False, "", True, relay_up)
         return
 
-    cooldown_until = float(_get("omega_cooldown_until", "0") or 0)
+    cooldown_until = float(_get("omega_cooldown_until", 0) or 0)
     if now < cooldown_until:
         _write_status("COOLDOWN", False, "", False, relay_up)
         return
 
-    try:
-        crashes = [t for t in json.loads(_get("omega_crashes_json", "[]") or "[]") if (now - t) <= CRASH_WINDOW_SEC]
-    except Exception:
-        crashes = []
-
+    crashes = [t for t in (_get("omega_crashes", []) or []) if isinstance(t, (int, float)) and (now - t) <= CRASH_WINDOW_SEC]
     if len(crashes) >= MAX_CRASHES:
         _set("omega_cooldown_until", int(now + COOLDOWN_SEC))
-        _set("omega_crashes_json", "[]")
+        _set("omega_crashes", [])
         send_alert(
             "🚨 <b>OMEGA Watchdog — إيقاف مؤقت لمنع التكرار:</b>\n"
             "تعطل main.py ثلاث مرات خلال 10 دقائق. تهدئة 15 دقيقة.\n\n"
@@ -290,21 +288,21 @@ def omega_watchdog_tick(force=False):
     if ok_m:
         if waking:
             _set("omega_last_wake_id", last_sleep)
-            _set("omega_crashes_json", "[]")
+            _set("omega_crashes", [])
             send_alert("🔔 <b>OMEGA Watchdog — افتتاح السوق:</b>\nتم تشغيل محرك التداول (main.py) تلقائياً بنجاح ✅")
         else:
             crashes.append(now)
-            _set("omega_crashes_json", json.dumps(crashes))
-            if (now - float(_get("omega_restart_alert_ts", "0") or 0)) >= ALERT_MIN_GAP:
+            _set("omega_crashes", crashes)
+            if (now - float(_get("omega_restart_alert_ts", 0) or 0)) >= ALERT_MIN_GAP:
                 _set("omega_restart_alert_ts", int(now))
                 send_alert("🐕 <b>OMEGA Watchdog:</b> تمت إعادة تشغيل محرك التداول (main.py) تلقائياً بنجاح ✅")
         _write_status("ACTIVE", False, "", True, relay_up)
     else:
         crashes.append(now)
-        _set("omega_crashes_json", json.dumps(crashes))
+        _set("omega_crashes", crashes)
         if len(crashes) >= MAX_CRASHES:
             _set("omega_cooldown_until", int(now + COOLDOWN_SEC))
-            _set("omega_crashes_json", "[]")
+            _set("omega_crashes", [])
             send_alert(
                 "⚠️ <b>OMEGA Watchdog — فشل تشغيل main.py:</b>\n"
                 "تهدئة 15 دقيقة لمنع الإزعاج.\n\n"
