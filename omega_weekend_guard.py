@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# OMEGA Weekend & Crash-Loop Guard for APEX-DNA (Trading_bot_777)
-# Low-RAM, WAL-backed, DST-aware Gold (XAU/USD) market schedule guard.
+# OMEGA Weekend & Crash-Loop Guard v2 for APEX-DNA (Trading_bot_777)
 
 import os
+import re
 import sys
 import time
 import signal
@@ -77,10 +77,25 @@ def _get_session():
 def _get_owner_and_token():
     env = _load_env()
     token = ""
-    for key in ("TELEGRAM_BOT_TOKEN", "TG_BOT_TOKEN", "BOT_TOKEN", "RELAY_BOT_TOKEN", "TELEGRAM_TOKEN"):
+    preferred_keys = (
+        "TELEGRAM_BOT_TOKEN",
+        "TG_BOT_TOKEN",
+        "BOT_TOKEN",
+        "RELAY_BOT_TOKEN",
+        "TELEGRAM_TOKEN",
+        "TG_TOKEN",
+        "TOKEN",
+    )
+    for key in preferred_keys:
         if env.get(key):
             token = env[key].strip()
             break
+    if not token:
+        tok_re = re.compile(r"^\d{6,12}:[A-Za-z0-9_-]{20,}$")
+        for k, v in env.items():
+            if "TOKEN" in k.upper() and "REACT" not in k.upper() and tok_re.match(str(v).strip()):
+                token = str(v).strip()
+                break
     owner_id = env.get("OWNER_ID") or env.get("ADMIN_ID") or "5773122107"
     return token, str(owner_id).strip()
 
@@ -156,7 +171,6 @@ def _set_setting(key, value):
 
 
 def _is_us_dst_utc(utc_dt):
-    # US DST: 2nd Sunday of March 07:00 UTC to 1st Sunday of November 06:00 UTC
     year = utc_dt.year
     mar1 = datetime(year, 3, 1, tzinfo=timezone.utc)
     mar_sun2 = mar1 + timedelta(days=(6 - mar1.weekday()) % 7 + 7)
@@ -184,7 +198,6 @@ def get_baghdad_now():
 
 
 def get_market_closure_info():
-    # Returns (is_closed: bool, closure_id: str, reason_ar: str, reopen_baghdad_str: str)
     env = _load_env()
     if str(env.get("FORCE_RUN_WEEKEND", "0")).strip() in ("1", "true", "True"):
         return False, "", "", ""
@@ -195,17 +208,14 @@ def get_market_closure_info():
     wd = ny_now.weekday()  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
     mins = ny_now.hour * 60 + ny_now.minute
 
-    # Global full-day Gold market holidays (Christmas & New Year)
     if (ny_now.month == 12 and ny_now.day == 25) or (ny_now.month == 1 and ny_now.day == 1):
         reopen_ny = (ny_now + timedelta(days=1)).replace(hour=17, minute=55, second=0, microsecond=0)
-        # If holiday is Friday (e.g. Dec 25, 2026), reopen is Sunday 17:55 NY
         if ny_now.weekday() == 4:
             reopen_ny = (ny_now + timedelta(days=2)).replace(hour=17, minute=55, second=0, microsecond=0)
         reopen_bg = reopen_ny.astimezone(timezone(timedelta(hours=3)))
         cid = f"HOLIDAY_{ny_now.date().isoformat()}"
         return True, cid, "عطلة رسمية للسوق العالمي", reopen_bg.strftime("%Y-%m-%d %I:%M %p بتوقيت بغداد")
 
-    # Standard XAU/USD Weekend Closure: Friday 17:05 NY -> Sunday 17:55 NY
     is_closed = (
         (wd == 4 and mins >= 17 * 60 + 5)
         or (wd == 5)
@@ -270,7 +280,6 @@ def get_main_pids():
             has_main = any(os.path.basename(p) == "main.py" for p in parts[1:])
             if not (has_python and has_main):
                 continue
-            # Ensure this process belongs to Trading_bot_777
             belongs = "Trading_bot_777" in joined
             if not belongs:
                 try:
@@ -368,7 +377,6 @@ def omega_watchdog_tick(force=False):
     is_closed, closure_id, reason_ar, reopen_bg = get_market_closure_info()
     running_pids = get_main_pids()
 
-    # 1) WEEKEND / HOLIDAY SLEEP MODE
     if is_closed:
         stopped_count = 0
         if running_pids:
@@ -387,7 +395,6 @@ def omega_watchdog_tick(force=False):
             send_owner_alert(msg)
         return
 
-    # 2) MARKET IS OPEN
     last_sleep_id = _get_setting("omega_last_sleep_id", "")
     last_wake_id = _get_setting("omega_last_wake_id", "")
     waking_from_weekend = bool(last_sleep_id and last_wake_id != last_sleep_id)
@@ -397,11 +404,9 @@ def omega_watchdog_tick(force=False):
             _set_setting("omega_last_wake_id", last_sleep_id)
         return
 
-    # Crash-loop cooldown check
     if now < _COOLDOWN_UNTIL:
         return
 
-    # Prune old crash timestamps outside window
     while _CRASH_TIMESTAMPS and (now - _CRASH_TIMESTAMPS[0]) > CRASH_WINDOW_SEC:
         _CRASH_TIMESTAMPS.popleft()
 
