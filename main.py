@@ -679,6 +679,15 @@ class TradeTracker:
 
 
 def run_engine() -> None:
+    try:
+        import omega_weekend_guard as _owg
+        if _owg.should_main_exit_for_weekend():
+            print(_owg.weekend_status_banner(), flush=True)
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception as _owg_e:
+        print(f'[OMEGA_WEEKEND_WARN] {_owg_e}', flush=True)
     feed = MarketFeed(config.DATA_TICKER)
     brain = ApexDNABrain(config.DB_PATH, config.STRATEGIES_PER_REGIME)
     council = SupremeCouncil16(config.DB_PATH)
