@@ -5,6 +5,12 @@ APEX-DNA v19.0 — البوت الوسيط المتطور المعزول
   مع ردود مباشرة (Reply) على التوصية عند التعزيز، التأمين، حجز الأرباح، والخروج الكامل مع عدد النقاط (Pips)
 - المطور والأدمنية داخل البوت: كل التفاصيل الكاملة (تصويت الـ 16 خبيراً، الإجماع، نسبة المخاطرة، الاستراتيجية، والدروس المتعلَّمة)
 """
+# === OMEGA_QUIET_HOOK ===
+try:
+    import omega_weekend_guard as _owg_q
+    _owg_q.install_quiet_filter()
+except Exception as _owg_qe:
+    print(f'[OMEGA_QUIET_WARN] {_owg_qe}', flush=True)
 
 import json
 import os

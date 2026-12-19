@@ -309,6 +309,115 @@ def omega_watchdog_tick(force=False):
                 f"<pre>{html.escape(err_m)}</pre>"
             )
         _write_status("ERROR", False, "", False, relay_up)
+# === OMEGA_WEEKEND_QUIET_FILTER_V1 ===
+_OWG_LAST_USER_INPUT_TS = 0.0
+
+def _owg_extract_tg_fields(url, kwargs):
+    from urllib.parse import parse_qs, urlparse
+    chat_id = ""
+    text = ""
+    msg_id = None
+    sources = []
+    for key in ("json", "data", "params"):
+        val = kwargs.get(key)
+        if isinstance(val, dict):
+            sources.append(val)
+        elif isinstance(val, (str, bytes)):
+            try:
+                s = val.decode("utf-8", "ignore") if isinstance(val, bytes) else val
+                if s.lstrip().startswith("{"):
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        sources.append(obj)
+                else:
+                    qs = parse_qs(s, keep_blank_values=True)
+                    sources.append({k: v[0] for k, v in qs.items() if v})
+            except Exception:
+                pass
+    try:
+        qs = parse_qs(urlparse(str(url)).query, keep_blank_values=True)
+        if qs:
+            sources.append({k: v[0] for k, v in qs.items() if v})
+    except Exception:
+        pass
+    for src in sources:
+        if not chat_id and src.get("chat_id") is not None:
+            chat_id = str(src.get("chat_id")).strip()
+        if not text and src.get("text") is not None:
+            text = str(src.get("text"))
+        if msg_id is None and src.get("message_id") is not None:
+            msg_id = src.get("message_id")
+    return chat_id, text, msg_id
+
+def _owg_fake_tg_ok(url):
+    r = requests.Response()
+    r.status_code = 200
+    r._content = b'{"ok":true,"result":{"message_id":0}}'
+    r.headers["Content-Type"] = "application/json"
+    r.encoding = "utf-8"
+    r.url = str(url)
+    return r
+
+def _owg_should_silence_owner_msg(text):
+    if not text:
+        return False
+    now = time.time()
+    closed = should_main_exit_for_weekend()
+    manual_reply = (now - _OWG_LAST_USER_INPUT_TS) <= 15.0
+
+    # 1) System monitor alert for main.py stopped -> always silence during weekend
+    if ("تنبيه مراقب النظام" in text) or ("محرك الصفقات" in text and "متوقف" in text):
+        return closed
+
+    # 2) Private RAM guard alert -> silence on weekend; on weekdays throttle when bot RSS < 220 MB
+    if "تنبيه حارس الرام" in text:
+        if closed:
+            return True
+        m = re.search(r"استهلاك البوت\s*(\d+)", text)
+        if m and int(m.group(1)) < 220:
+            last_ram_ts = float(_get("omega_last_ram_alert_ts", 0) or 0)
+            if (now - last_ram_ts) < 21600:
+                return True
+            _set("omega_last_ram_alert_ts", int(now))
+        return False
+
+    # 3) Automatic live summary / periodic reports -> silence during weekend unless owner clicked a button
+    summary_keys = ("الملخص الحي للبوت", "ملخص البوت", "التقرير اليومي", "تقرير الأداء")
+    if closed and (not manual_reply) and any(k in text for k in summary_keys):
+        return True
+
+    return False
+
+def install_quiet_filter():
+    if getattr(requests.Session.request, "_owg_quiet_wrapped", False):
+        return
+    orig_req = requests.Session.request
+    _, owner_id = _tg_creds()
+    owner_bytes = str(owner_id).encode("utf-8", "ignore")
+
+    def _owg_wrapped_request(self, method, url, *args, **kwargs):
+        global _OWG_LAST_USER_INPUT_TS
+        u = str(url or "")
+        if "api.telegram.org/bot" in u:
+            if "/pinChatMessage" in u:
+                _, _, mid = _owg_extract_tg_fields(u, kwargs)
+                if str(mid).strip() in ("0", "", "None"):
+                    return _owg_fake_tg_ok(u)
+            elif "/sendMessage" in u:
+                cid, txt, _ = _owg_extract_tg_fields(u, kwargs)
+                if cid == str(owner_id) and _owg_should_silence_owner_msg(txt):
+                    return _owg_fake_tg_ok(u)
+
+        resp = orig_req(self, method, url, *args, **kwargs)
+
+        if "api.telegram.org/bot" in u and "/getUpdates" in u and resp.status_code == 200:
+            raw = resp.content or b""
+            if owner_bytes and owner_bytes in raw and (b'"message"' in raw or b'"callback_query"' in raw):
+                _OWG_LAST_USER_INPUT_TS = time.time()
+        return resp
+
+    _owg_wrapped_request._owg_quiet_wrapped = True
+    requests.Session.request = _owg_wrapped_request
 
 if __name__ == "__main__":
     if "--tick" in sys.argv:
