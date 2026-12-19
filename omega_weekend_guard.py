@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# OMEGA Weekend & Crash-Loop Guard v2 for APEX-DNA (Trading_bot_777)
+# OMEGA Weekend & Anti-Spam Guard v3 for APEX-DNA (Trading_bot_777)
 
 import os
 import re
@@ -31,6 +31,7 @@ MIN_TICK_INTERVAL_SEC = 50
 CRASH_WINDOW_SEC = 600
 MAX_CRASHES_IN_WINDOW = 3
 CRASH_COOLDOWN_SEC = 900
+RESTART_ALERT_MIN_GAP_SEC = 600
 VERIFY_ALIVE_SEC = 4.0
 
 _LAST_TICK_TS = 0.0
@@ -77,7 +78,7 @@ def _get_session():
 def _get_owner_and_token():
     env = _load_env()
     token = ""
-    preferred_keys = (
+    for key in (
         "TELEGRAM_BOT_TOKEN",
         "TG_BOT_TOKEN",
         "BOT_TOKEN",
@@ -85,8 +86,7 @@ def _get_owner_and_token():
         "TELEGRAM_TOKEN",
         "TG_TOKEN",
         "TOKEN",
-    )
-    for key in preferred_keys:
+    ):
         if env.get(key):
             token = env[key].strip()
             break
@@ -205,7 +205,7 @@ def get_market_closure_info():
         return False, "", "", ""
 
     ny_now = get_ny_now()
-    wd = ny_now.weekday()  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+    wd = ny_now.weekday()
     mins = ny_now.hour * 60 + ny_now.minute
 
     if (ny_now.month == 12 and ny_now.day == 25) or (ny_now.month == 1 and ny_now.day == 1):
@@ -259,6 +259,7 @@ def weekend_status_banner():
 def get_main_pids():
     pids = []
     my_pid = os.getpid()
+    my_uid = os.getuid()
     proc_root = Path("/proc")
     if not proc_root.exists():
         return pids
@@ -269,6 +270,8 @@ def get_main_pids():
         if pid == my_pid:
             continue
         try:
+            if entry.stat().st_uid != my_uid:
+                continue
             raw = (entry / "cmdline").read_bytes()
             if not raw:
                 continue
@@ -433,9 +436,15 @@ def omega_watchdog_tick(force=False):
             )
         else:
             _CRASH_TIMESTAMPS.append(now)
-            send_owner_alert(
-                "🐕 OMEGA Watchdog: تمت إعادة تشغيل محرك التداول (main.py) تلقائياً بنجاح ✅"
-            )
+            try:
+                last_alert_ts = float(_get_setting("omega_last_restart_alert_ts", "0") or "0")
+            except Exception:
+                last_alert_ts = 0.0
+            if (now - last_alert_ts) >= RESTART_ALERT_MIN_GAP_SEC:
+                _set_setting("omega_last_restart_alert_ts", str(int(now)))
+                send_owner_alert(
+                    "🐕 OMEGA Watchdog: تمت إعادة تشغيل محرك التداول (main.py) تلقائياً بنجاح ✅"
+                )
     else:
         _CRASH_TIMESTAMPS.append(now)
         if len(_CRASH_TIMESTAMPS) >= MAX_CRASHES_IN_WINDOW:
